@@ -59,6 +59,8 @@ namespace ParkingLotTool.Tools
                 {
                     ComponentType.ReadOnly<Deleted>(),
                     ComponentType.ReadOnly<Temp>(),
+                    ComponentType.ReadOnly<ParkingLotAbrissabsicht>(),
+                    ComponentType.ReadOnly<ParkingLotMusterflaeche>(),
                     ComponentType.ReadOnly<Game.Objects.Transform>(),
                     ComponentType.ReadOnly<Game.Net.Node>(),
                     ComponentType.ReadOnly<Game.Net.Edge>(),
@@ -81,6 +83,7 @@ namespace ParkingLotTool.Tools
         protected override void OnUpdate()
         {
             AutomatischWeiter();
+            PruefeNachDemLaden();
         }
 
         [Preserve]
@@ -97,6 +100,10 @@ namespace ParkingLotTool.Tools
             _grund.Clear();
             OhneBauzettel.Clear();
             _gescheitert.Clear();
+            _herrenlosProbe.Clear();
+            _wegebestandLots.Clear();
+            OhneWegenetz.Clear();
+            _bilderSeitLaden = 0;
             _autoOffen = false;
             if (mode != GameMode.Game) return;
             ParkingLotSchrittmarke.Setze("Laden: Waisen-Bestandsaufnahme beginnt");
@@ -113,6 +120,8 @@ namespace ParkingLotTool.Tools
                 Mod.log.Warn("PLT-Waisen: Bestandsaufnahme abgebrochen: " + e);
             }
             ParkingLotSchrittmarke.Setze("Laden: Waisen-Bestandsaufnahme beendet");
+            try { ZaehleRestnetz(); }
+            catch (System.Exception e) { Mod.log.Warn("PLT-Restnetz: Zaehlung abgebrochen: " + e); }
         }
 
         private bool IstLotPrefab(Entity prefab, Dictionary<Entity, bool> merk)
@@ -139,6 +148,7 @@ namespace ParkingLotTool.Tools
             var merk = new Dictionary<Entity, bool>();
             var lots = new List<Entity>();
             var traeger = new List<Entity>();
+            var anker = 0;
 
             using (var entities = _mitPrefab.ToEntityArray(Allocator.Temp))
             using (var refs = _mitPrefab.ToComponentDataArray<PrefabRef>(
@@ -149,6 +159,11 @@ namespace ParkingLotTool.Tools
                     if (!IstLotPrefab(refs[i].m_Prefab, merk)) continue;
                     if (EntityManager.HasComponent<Game.Areas.Area>(entities[i]))
                         lots.Add(entities[i]);
+                    // Netzerhalt-Anker (altes Lot ohne Flaeche) sind kein Traeger:
+                    // sonst hiessen sie "herrenlos", und eine Waise mit Anker
+                    // haette zwei Traeger-Kandidaten (29.10.2026).
+                    else if (EntityManager.HasComponent<ParkingLotZoninganker>(entities[i]))
+                        anker++;
                     else
                         traeger.Add(entities[i]);
                 }
@@ -177,7 +192,9 @@ namespace ParkingLotTool.Tools
                 + " verwaist (ohne Traegerverweis und Bauzettel), "
                 + Halbwaisen.Count + " halb; " + traeger.Count
                 + " Traeger, davon " + HerrenloseTraeger.Count
-                + " herrenlos.");
+                + " herrenlos; " + anker + " Netzerhalt-Anker.");
+            _wegebestandLots.AddRange(lots);
+            if (HerrenloseTraeger.Count > 0) BeschreibeLotTraeger(lots);
             if (Waisen.Count == 0 && Halbwaisen.Count == 0
                 && HerrenloseTraeger.Count == 0)
             {
@@ -226,6 +243,7 @@ namespace ParkingLotTool.Tools
                     + " SubNet=" + Puffer<Game.Net.SubNet>(t)
                     + " Kinder[Flaechen/Kanten/Knoten/Objekte/sonst]="
                     + Zeile(z) + ".");
+                BeschreibeHerrenlos(t, lots);
             }
             Mod.log.Info("PLT-Waisen: Aufnahme in " + uhr.ElapsedMilliseconds
                 + " ms; " + Bauplaene.Count + " von " + (Waisen.Count + Halbwaisen.Count)

@@ -96,6 +96,32 @@ namespace ParkingLotTool.Tools
          */
         private ValueBinding<int> _arbeitOffen;
         private ValueBinding<string> _syncLaeuft;
+        /**
+         * HAENGT DER SYNC? "" = nein, sonst der Grund ("stopped", "stalled").
+         *
+         * Nutzer 2026-10-13 (Issue #16): kein stiller Ausweg - erkennen, dass
+         * es haengt, und den Spieler zum Melden bringen: "klick auf mich und
+         * reporten auf github". Ein Klick schreibt einen eigenen Sync-Bericht
+         * nach Logs\.ParkingLotTool-Logs\Sync, oeffnet den Ordner und die
+         * vorausgefuellte GitHub-Seite.
+         */
+        private ValueBinding<string> _syncHaengt;
+        private string _fortschrittsmarke = string.Empty;
+        /** Zuletzt erkannter Grund - unabhaengig davon, ob der Spieler den Hinweis zugemacht hat. */
+        private string _haengtErkannt = string.Empty;
+        /**
+         * Der Spieler hat den Hinweis per X oder Rechtsklick zugemacht
+         * (Nutzer 2026-10-13). Dann verschwindet die ganze Meldung, bis der
+         * Haenger vorbei ist - kommt er danach wieder, erscheint sie neu.
+         */
+        private bool _haengtVerworfen;
+        /** Der Fortschritt ungefiltert, fuer den Bericht - die Anzeige kann ihn verbergen. */
+        private string _laeuftRoh = string.Empty;
+        /** Dev-Debug: zeigt den Haenger-Hinweis, ohne dass etwas haengt - zum Testen des Berichts. */
+        private ValueBinding<bool> _haengerTest;
+        private readonly Stopwatch _stillstand = new Stopwatch();
+        /** Ab hier gilt ein Sync ohne jede Bewegung als haengend (Vorschlag 13.10., vom Nutzer bestaetigt). */
+        private const double StillstandSekunden = 120.0;
         private ValueBinding<int> _syncPuls;
         private ValueBinding<bool> _syncAuto;
 
@@ -208,6 +234,20 @@ namespace ParkingLotTool.Tools
             AddBinding(_syncLaeuft = new ValueBinding<string>(Group, "SyncLaeuft",
                 string.Empty));
             AddBinding(_syncPuls = new ValueBinding<int>(Group, "SyncPuls", 0));
+            AddBinding(_syncHaengt = new ValueBinding<string>(Group, "SyncHaengt", string.Empty));
+            AddBinding(new TriggerBinding(Group, "SyncMelden", MeldeHaengendenSync));
+            AddBinding(new TriggerBinding(Group, "SyncHaengtSchliessen", () =>
+            {
+                if (_haengtErkannt.Length == 0) return;
+                _haengtVerworfen = true;
+                Mod.log.Info("PLT-Sync-Haenger: Hinweis vom Spieler geschlossen (" + _haengtErkannt + ").");
+            }));
+            AddBinding(_haengerTest = new ValueBinding<bool>(Group, "SyncHaengerTest", false));
+            AddBinding(new TriggerBinding(Group, "SyncHaengerTestUmschalten", () =>
+            {
+                _haengerTest.Update(!_haengerTest.value);
+                Mod.log.Info("PLT-Sync-Haenger: Test " + (_haengerTest.value ? "an" : "aus") + " (Dev-Debug).");
+            }));
             AddBinding(_syncErgebnis = new ValueBinding<string>(Group,
                 "SyncErgebnis", string.Empty));
             AddBinding(new TriggerBinding(Group, "SyncErgebnisSchliessen", LeereMeldung));
@@ -241,17 +281,20 @@ namespace ParkingLotTool.Tools
             Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
         {
             base.OnGameLoadingComplete(purpose, mode);
-            _offen.Clear();
-            _offenMenge.Clear();
-            _gescheitert.Clear();
-            _ohneBauplan.Clear();
-            _warteschlange.Clear();
-            _wartetAuf.Clear();
-            _fortsetzen.Clear();
-            _gesamt = _erledigt = 0;
-            _letzterBestand = -1;
             _neuAufnehmen = mode == GameMode.Game;
             _spielGeladen = mode == GameMode.Game;
+            if (_spielGeladen && ParkingLotFassungsschutz.Fremd)
+            {
+                // Bauzettel aus einer neueren PLT-Fassung: kein Sync, keine
+                // Migration, kein Neubau aus versetzt gelesenen Daten.
+                _neuAufnehmen = _spielGeladen = false;
+                Mod.log.Warn("PLT-Fassungsschutz: " + ParkingLotFassungsschutz.Befund
+                    + ". Bauzettel sind versetzt gelesen; Sync, Altbestand, Reparatur und "
+                    + "Bearbeiten bleiben fuer diesen Spielstand aus. Nicht speichern.");
+                World.GetOrCreateSystemManaged<ParkingLotUISystem>()
+                    .SetStatus(ParkingLotTexte.T("hinweis.newerSaveFormat"));
+                return;
+            }
             if (_spielGeladen)
                 ParkingLotSchrittmarke.Setze("Laden: Sync vorbereitet");
         }
@@ -263,20 +306,30 @@ namespace ParkingLotTool.Tools
             if (mode == GameMode.Game)
                 ParkingLotSchrittmarke.Setze("Laden: Sync.OnGamePreload");
             base.OnGamePreload(purpose, mode);
+            ParkingLotFassungsschutz.Zuruecksetzen();
             _spielGeladen = false;
-            _warteschlange.Clear();
-            LeereMeldung();
             _offen.Clear();
             _offenMenge.Clear();
+            _gescheitert.Clear();
+            _ohneBauplan.Clear();
+            _warteschlange.Clear();
+            _wartetAuf.Clear();
+            _fortsetzen.Clear();
             _index = null;
+            _gesamt = _erledigt = 0;
+            _letzterBestand = -1;
+            _auftragsWarten.Clear();
+            _nutzerAuftraege.Clear();
+            LeereMeldung();
         }
 
         [Preserve]
         protected override void OnUpdate()
         {
             base.OnUpdate();
+            PflegeAuftraege();
             PflegeSchalter();
-            if (!_spielGeladen)
+            if (!_spielGeladen || !Auftraege.Register.Bereit)
             {
                 Melde();
                 return;
@@ -373,6 +426,8 @@ namespace ParkingLotTool.Tools
                 var lot = lots[i];
                 var hintergrund = World.GetOrCreateSystemManaged<ParkingLotHintergrundSystem>();
                 if (hintergrund.IstErsatz(lot)) continue;
+                if (_wartetAuf.ContainsKey(lot))
+                { _offen.Add(lot); _offenMenge.Add(lot); continue; }
                 /*
                  * ERST REPARIEREN, DANN SYNCHRONISIEREN (1.0.6, Nutzer 2026-10-06).
                  * Ohne Bauplan scheitern die Schritte 10/11 an "Bauzettel
@@ -388,11 +443,13 @@ namespace ParkingLotTool.Tools
                 // offene Synchronisation (sonst "1 Parkplatz kann aktualisiert
                 // werden" nach jedem Reparieren, Nutzer 2026-10-05).
                 if (hintergrund.Gesperrt(lot) && ParkingLotFehlendeAssetsSystem.ErsatzFuer(lot) != null) continue;
+                // Dasselbe fuer den Neubau wegen falsch verlegter Wege (Issue #10).
+                if (hintergrund.Gesperrt(lot) && World.GetOrCreateSystemManaged<ParkingLotWegpruefungSystem>().InReparatur(lot)) continue;
                 if (hintergrund.Gesperrt(lot))
                 { _offen.Add(lot); _offenMenge.Add(lot); continue; }
                 var stand = StandVon(lot);
                 if (stand >= Migrationskatalog.Aktuell) continue;
-                if (stand < 0) continue;
+                if (_gescheitert.Contains(lot)) continue;
                 var traeger = EntityManager.GetComponentData<
                     ParkingLotCarrierReference>(lot).Carrier;
                 if (!index.TryGetValue(lot, out var teile)) teile = new List<Entity>();
@@ -431,7 +488,9 @@ namespace ParkingLotTool.Tools
             {
                 if (!_ausfuehrungen.TryGetValue(Migrationskatalog.Schritte[s].Name,
                         out var a)) return s; // fehlt: nie still ueberspringen
-                if (a.Braucht(lot, traeger, teile)) return s;
+                try { if (a.Braucht(lot, traeger, teile)) return s; }
+                catch (System.Exception ex)
+                { Scheitern(lot, s, Migrationskatalog.Schritte[s].Name, ex.ToString()); return s; }
             }
             return -1;
         }
@@ -450,6 +509,7 @@ namespace ParkingLotTool.Tools
             if (hintergrund.Gesperrt(lot)) return;
             if (_warteschlange.Count == 0 && hintergrund.Offen == 0)
                 _gesamt = _erledigt = _syncErfolge = 0;
+            NutzerVon(lot);
             _warteschlange.Add(lot);
             _gesamt++;
             VergissOffenMeldung();
@@ -458,35 +518,6 @@ namespace ParkingLotTool.Tools
         private void AlleEinreihen()
         {
             foreach (var lot in _offen) Einreihen(lot);
-        }
-
-        private void Abarbeiten()
-        {
-            if (_warteschlange.Count == 0) return;
-            // Waehrend eines Umbaus wird das alte Lot gleich ersetzt; seine
-            // Teile jetzt anzufassen waere verschwendet oder schlimmer.
-            if (_werkzeug.IsEditing) return;
-            var uhr = Stopwatch.StartNew();
-            _index ??= TeileJeLot();
-            do
-            {
-                var lot = _warteschlange[0];
-                _warteschlange.RemoveAt(0);
-                if (Synchronisiere(lot, _index)) _syncErfolge++;
-                _erledigt++;
-            }
-            while (_warteschlange.Count > 0 && uhr.Elapsed.TotalMilliseconds < BudgetMs);
-            if (_warteschlange.Count == 0)
-            {
-                _index = null;
-                // In die Meldung nur, was von selbst lief - ein Klick in der
-                // Liste hat seine Rueckmeldung schon in der Liste.
-                if (Mod.Optionen?.AutomatischSynchronisieren ?? false)
-                {
-                    _meldungSync += _syncErfolge;
-                    if (_syncErfolge > 0) VeroeffentlicheMeldung();
-                }
-            }
         }
 
         private bool Synchronisiere(Entity lot, Dictionary<Entity, List<Entity>> index)
@@ -502,7 +533,7 @@ namespace ParkingLotTool.Tools
                 return false;
             var traeger = EntityManager.GetComponentData<
                 ParkingLotCarrierReference>(lot).Carrier;
-            if (!EntityManager.Exists(traeger)) return false;
+            if (!EntityManager.Exists(traeger) || EntityManager.HasComponent<Deleted>(traeger)) return false;
             if (!index.TryGetValue(lot, out var teile)) teile = new List<Entity>();
             teile.RemoveAll(t => !EntityManager.Exists(t)
                 || EntityManager.HasComponent<Deleted>(t));
@@ -520,27 +551,24 @@ namespace ParkingLotTool.Tools
                 }
                 if (a.Braucht(lot, traeger, teile))
                 {
+                    // Die Pruefung selbst kann ablehnen (Schritt 16: Bauzettel
+                    // passt nicht zum Bestand) - dann nichts anfassen.
+                    if (_gescheitert.Contains(lot)) return false;
                     if (a.Hintergrund && !World.GetOrCreateSystemManaged<ParkingLotHintergrundSystem>().KannNeubauen(lot,out var grund))
                     { MeldeBauplanFehlt(lot,grund); return false; }
                     ParkingLotSchrittmarke.Setze("Sync: Lot " + lot.Index
                         + " Schritt " + schritt.Nummer + " " + schritt.Name + " beginnt");
+                    if (a.Hintergrund || a.Tausch)
+                    {
+                        AsynchronenSchrittStarten(lot, schritt.Nummer, a.Arbeiter, a.Uebergabe);
+                        // Synchrone Antworten haben die Zuordnung bereits verbraucht.
+                        Abschlussdiagnose(() => Mod.log.Info("PLT-Sync: Lot " + lot.Index + " Schritt "
+                            + schritt.Nummer + " uebergeben; Datenstand nur nach bestaetigtem Abschluss."));
+                        return false;
+                    }
                     a.Ausfuehren(lot, traeger, teile);
                     ParkingLotSchrittmarke.Setze("Sync: Lot " + lot.Index
                         + " Schritt " + schritt.Nummer + " " + schritt.Name + " beendet");
-                    if (a.Hintergrund || a.Tausch)
-                    {
-                        _wartetAuf[lot] = schritt.Nummer;
-                        _fortsetzen.Add(lot);
-                        // Ein vorgemerkter Neubau ist noch KEINE Wirkung.
-                        // Datenstand bleibt vor diesem Schritt, bis der echte
-                        // Hintergrundpfad das alte Lot ersetzt und die Aufnahme die
-                        // neuen Wege nachprueft. Bei Abbruch bleibt es offen.
-                        _offen.Add(lot);
-                        _offenMenge.Add(lot);
-                        Mod.log.Info("PLT-Sync: Lot " + lot.Index + " Schritt "
-                            + schritt.Nummer + " wartet auf Hintergrundauftrag; Datenstand bleibt " + s + ".");
-                        return false;
-                    }
                     // Nachpruefung: die Wirkung muss da sein, nicht nur
                     // "kein Fehler".
                     if (a.Braucht(lot, traeger, teile))
@@ -567,51 +595,6 @@ namespace ParkingLotTool.Tools
                 + ". Bis zum naechsten Laden kein neuer Versuch.");
         }
 
-        internal void MeldeHintergrundEnde(Entity lot, Entity neu, bool erfolgreich)
-        {
-            if (!EntityManager.Exists(lot) || EntityManager.HasComponent<Deleted>(lot))
-            {
-                _offen.Remove(lot);
-                _offenMenge.Remove(lot);
-            }
-            var schrittNummer = _wartetAuf.TryGetValue(lot, out var gewartet) ? gewartet : Migrationskatalog.Aktuell;
-            _wartetAuf.Remove(lot);
-            // Weiterlaufen nur nach Erfolg - und am neuen Lot, falls ein Neubau es ersetzt hat.
-            var weiter = _fortsetzen.Remove(lot);
-            if (erfolgreich && weiter && neu != Entity.Null) _fortsetzen.Add(neu);
-            if (erfolgreich)
-            {
-                // Nur nach der echten Nachpruefung des Auftrags. Stand = dieser
-                // Schritt; die Neuaufnahme arbeitet die Schritte danach ab.
-                SetzeStand(neu, schrittNummer);
-                _offen.Remove(lot);
-                _offenMenge.Remove(lot);
-                _neuAufnehmen = true;
-                _index = null;
-                if (Mod.Optionen?.AutomatischSynchronisieren ?? false)
-                {
-                    _meldungSync++;
-                    VeroeffentlicheMeldung();
-                }
-            }
-            else
-            {
-                var ziel = neu != Entity.Null && EntityManager.Exists(neu) ? neu : lot;
-                if (ziel != lot)
-                {
-                    _offen.Remove(lot);
-                    _offenMenge.Remove(lot);
-                    SetzeStand(ziel, schrittNummer - 1);
-                }
-                _offen.Remove(lot);
-                _offenMenge.Remove(lot);
-                if (EntityManager.Exists(ziel) && !EntityManager.HasComponent<Deleted>(ziel))
-                    _gescheitert.Add(ziel);
-                Mod.log.Warn("PLT-Sync: Hintergrundauftrag (Schritt " + schrittNummer + ") von " + lot
-                    + " nicht abgeschlossen; " + ziel + " bleibt auf seinem Datenstand, neuer Versuch nach dem naechsten Laden.");
-            }
-        }
-
         internal void MeldeBauplanFehlt(Entity lot, string grund)
         {
             _offen.Remove(lot); _offenMenge.Remove(lot);
@@ -628,19 +611,6 @@ namespace ParkingLotTool.Tools
             _gesamt++;
         }
 
-        private int StandVon(Entity lot)
-            => EntityManager.HasComponent<ParkingLotDatenstand>(lot)
-                ? EntityManager.GetComponentData<ParkingLotDatenstand>(lot).Stand
-                : 0;
-
-        private void SetzeStand(Entity lot, int stand)
-        {
-            var wert = new ParkingLotDatenstand { Stand = stand };
-            if (EntityManager.HasComponent<ParkingLotDatenstand>(lot))
-                EntityManager.SetComponentData(lot, wert);
-            else EntityManager.AddComponentData(lot, wert);
-        }
-
         // ------------------------------------------------------------------
         // Anzeige
         // ------------------------------------------------------------------
@@ -652,19 +622,122 @@ namespace ParkingLotTool.Tools
                 LeereMeldung();
             if (_syncOffen.value != _offen.Count) _syncOffen.Update(_offen.Count);
             var zuTun = _offen.Count + _ohneBauplan.Count + OffeneWaisen()
-                + World.GetOrCreateSystemManaged<ParkingLotFehlendeAssetsSystem>().Anzahl;
+                + World.GetOrCreateSystemManaged<ParkingLotFehlendeAssetsSystem>().Anzahl
+                + World.GetOrCreateSystemManaged<ParkingLotWegpruefungSystem>().Anzahl;
             if (_arbeitOffen.value != zuTun) _arbeitOffen.Update(zuTun);
             var arbeit = World.GetOrCreateSystemManaged<ParkingLotHintergrundSystem>();
-            var hintergrund = arbeit.Offen
-                + World.GetOrCreateSystemManaged<ParkingLotFahrwegTauschSystem>().Offen
-                + World.GetOrCreateSystemManaged<ParkingLotBestandsTauschSystem>().Offen;
+            // Der Gassenvorbau einer Reparatur zaehlt mit; danach uebernimmt
+            // im selben Aufruf der Hintergrund-Neubau, der Zaehler springt nicht.
+            var hintergrund = arbeit.Offen + OffeneSyncAuftraege
+                + World.GetOrCreateSystemManaged<ParkingLotGassenvorbauSystem>().Anzahl;
             _gesamt = System.Math.Max(_gesamt,_warteschlange.Count + hintergrund);
             var fortschritt = HintergrundFortschritt.Zaehle(_gesamt, _warteschlange.Count, hintergrund);
             var laeuft = _warteschlange.Count + hintergrund > 0
                 ? fortschritt.Fertig + "\t" + fortschritt.Gesamt + "\t" + arbeit.Fortschrittshinweis
                 : string.Empty;
+            _laeuftRoh = laeuft;
+            var grund = PruefeHaengen(arbeit, laeuft);
+            if (grund.Length == 0) _haengtVerworfen = false;
+            var zeigeHaengt = _haengtVerworfen ? string.Empty : grund;
+            if (_haengtVerworfen) laeuft = string.Empty;
+            if (_syncHaengt.value != zeigeHaengt) _syncHaengt.Update(zeigeHaengt);
             if (_syncLaeuft.value != laeuft) _syncLaeuft.Update(laeuft);
             World.GetOrCreateSystemManaged<ParkingLotUISystem>().PflegeWiederOeffnen(ArbeitLaeuft);
+        }
+
+        /**
+         * ERKENNEN, DASS ES HAENGT.
+         *
+         * Zwei Faelle. Ein angehaltener Rueckweg sperrt sein Lot, bis jemand
+         * es meldet - das ist sofort ein Haenger. Sonst: es laeuft etwas, aber
+         * zwei Minuten lang bewegt sich nichts, weder Zaehler noch Phase noch
+         * Portion. Wartet der Sync nur auf den Spieler (Entwurf offen), steht
+         * ein Hinweis im Text; das ist kein Haenger, die Uhr beginnt neu.
+         */
+        private string PruefeHaengen(ParkingLotHintergrundSystem arbeit, string laeuft)
+        {
+            string grund;
+            if (_haengerTest.value) grund = "test";
+            else if (arbeit.Angehalten > 0) grund = "stopped";
+            else if (string.IsNullOrEmpty(laeuft)) { _stillstand.Reset(); grund = string.Empty; }
+            else
+            {
+                var marke = laeuft + "|" + arbeit.Fortschrittsmarke + "|" + _warteschlange.Count
+                    + "|" + _erledigt + "|" + OffeneSyncAuftraege
+                    + "|" + World.GetOrCreateSystemManaged<ParkingLotGassenvorbauSystem>().Zustand;
+                var wartetAufSpieler = !string.IsNullOrEmpty(arbeit.Fortschrittshinweis);
+                if (marke != _fortschrittsmarke || wartetAufSpieler || !_stillstand.IsRunning)
+                {
+                    _fortschrittsmarke = marke;
+                    _stillstand.Restart();
+                }
+                grund = _stillstand.Elapsed.TotalSeconds >= StillstandSekunden ? "stalled" : string.Empty;
+            }
+            if (_haengtErkannt == grund) return grund;
+            _haengtErkannt = grund;
+            if (grund.Length != 0)
+                Mod.log.Warn("PLT-Sync-Haenger erkannt (" + grund + "): " + laeuft.Replace('\t', ' ')
+                    + "; Spieler bekommt den Melde-Hinweis.");
+            else Mod.log.Info("PLT-Sync-Haenger vorbei.");
+            return grund;
+        }
+
+        /** Klartext fuer den Sync-Bericht: was der Sync selbst gerade weiss. */
+        private string Zustandsbericht()
+        {
+            var text = new System.Text.StringBuilder();
+            text.AppendLine("Parking Lot Tool - sync state");
+            text.AppendLine(new string('-', 70));
+            text.AppendLine("Detected:       " + (_haengtErkannt.Length == 0 ? "-" : _haengtErkannt));
+            text.AppendLine("No movement for " + (_stillstand.IsRunning ? _stillstand.Elapsed.TotalSeconds.ToString("F0") : "0") + " s");
+            text.AppendLine("Progress:       " + _laeuftRoh.Replace("\t", " | "));
+            text.AppendLine("Auto sync:      " + (Mod.Optionen?.AutomatischSynchronisieren ?? false));
+            text.AppendLine("Queue " + _warteschlange.Count + ", done " + _erledigt + " of " + _gesamt
+                + ", open " + _offen.Count + ", failed " + _gescheitert.Count
+                + ", waiting for job " + _wartetAuf.Count + ", without build plan " + _ohneBauplan.Count);
+            foreach (var paar in _wartetAuf)
+                text.AppendLine("  lot " + paar.Key.Index + " waits on step " + paar.Value + ", data level " + StandVon(paar.Key));
+            foreach (var lot in _gescheitert)
+                text.AppendLine("  lot " + lot.Index + " failed, data level " + StandVon(lot));
+            foreach (var lot in _offen)
+                text.AppendLine("  lot " + lot.Index + " open, data level " + StandVon(lot));
+            text.AppendLine();
+            text.Append(World.GetOrCreateSystemManaged<ParkingLotHintergrundSystem>().Zustandsbericht());
+            text.AppendLine();
+            text.AppendLine("Path findings (repair list):");
+            text.Append(World.GetOrCreateSystemManaged<ParkingLotWegpruefungSystem>().Zustandsbericht());
+            text.AppendLine("Alley pre-build: " + World.GetOrCreateSystemManaged<ParkingLotGassenvorbauSystem>().Zustand);
+            return text.ToString();
+        }
+
+        /** Der Klick auf den Hinweis: Bericht schreiben, Ordner und GitHub oeffnen. */
+        private void MeldeHaengendenSync()
+        {
+            var pfad = ParkingLotMeldepaket.Schnuere(ParkingLotMeldepaket.Anlass.Sync, out var grund,
+                zusatzName: "sync-state.txt", zusatzText: Zustandsbericht());
+            if (pfad == null)
+            {
+                World.GetOrCreateSystemManaged<ParkingLotUISystem>().SetStatus(grund);
+                return;
+            }
+            try
+            {
+                var ordner = System.IO.Path.GetDirectoryName(pfad);
+                UnityEngine.Application.OpenURL("file:///" + ordner.Replace('\\', '/'));
+            }
+            catch (System.Exception ausnahme) { Mod.log.Warn("PLT-Sync-Bericht: Ordner nicht zu oeffnen: " + ausnahme.Message); }
+            try
+            {
+                var kennung = System.IO.Path.GetFileNameWithoutExtension(pfad).Split('_')[1];
+                var version = typeof(Mod).Assembly.GetName().Version.ToString(3);
+                var adresse = "https://github.com/KruemelGames/ParkingLotTool/issues/new?template=bug_report.yml"
+                    + "&title=" + System.Uri.EscapeDataString("Sync stuck (" + version + ")")
+                    + "&result=" + System.Uri.EscapeDataString("\"Updating parking lots\" got stuck. Report " + kennung + " is attached.")
+                    + "&steps=" + System.Uri.EscapeDataString("Parking Lot Tool showed \"Updating parking lots is stuck\" and I clicked it.");
+                UnityEngine.Application.OpenURL(adresse);
+            }
+            catch (System.Exception ausnahme) { Mod.log.Warn("PLT-Sync-Bericht: GitHub nicht zu oeffnen: " + ausnahme.Message); }
+            Mod.log.Info("PLT-Sync-Bericht: " + pfad + " geschrieben, Ordner und GitHub geoeffnet.");
         }
 
         /*
@@ -678,8 +751,14 @@ namespace ParkingLotTool.Tools
         internal bool ArbeitLaeuft
             => _warteschlange.Count > 0
                || World.GetOrCreateSystemManaged<ParkingLotHintergrundSystem>().Laeuft
-               || World.GetOrCreateSystemManaged<ParkingLotFahrwegTauschSystem>().Offen > 0
-               || World.GetOrCreateSystemManaged<ParkingLotBestandsTauschSystem>().Offen > 0;
+               || World.GetOrCreateSystemManaged<ParkingLotGassenvorbauSystem>().Anzahl > 0
+               || OffeneSyncAuftraege > 0;
+
+        private int OffeneSyncAuftraege => SyncWache.Offen(_wartetAuf.Count,
+            World.GetOrCreateSystemManaged<ParkingLotFahrwegTauschSystem>().Offen,
+            World.GetOrCreateSystemManaged<ParkingLotBestandsTauschSystem>().Offen,
+            World.GetOrCreateSystemManaged<ParkingLotFlaechenSyncSystem>().Offen,
+            World.GetOrCreateSystemManaged<ParkingLotBuildingEconomySystem>().OffeneStrassensyncs);
 
         /** Bestand neu aufnehmen - nach einer Reparatur, die keine Parkplatzzahl aendert (Bauplan zurueck). */
         internal void NeuAufnehmen()
@@ -691,8 +770,7 @@ namespace ParkingLotTool.Tools
         /** Nur der Sync selbst (Warteschlange und beide Tausche), ohne Reparatur-Neubauten. */
         internal bool SyncLaeuft
             => _warteschlange.Count > 0
-               || World.GetOrCreateSystemManaged<ParkingLotFahrwegTauschSystem>().Offen > 0
-               || World.GetOrCreateSystemManaged<ParkingLotBestandsTauschSystem>().Offen > 0;
+               || OffeneSyncAuftraege > 0;
 
         /** True heisst: gesperrt, Meldung pulsiert. Fuer jeden Weg, der das PLT-Werkzeug oeffnet. */
         internal bool SperrtWegenArbeit(string wofuer)

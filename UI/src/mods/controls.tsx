@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Children, isValidElement, useCallback, useContext, useEffect, useRef, useState } from "react";
 import styles from "./panel.module.scss";
 import {
-  icon, FANGOPTIONEN, fangGewaehlt$, fangVerfuegbar$, setzeFang,
+  surfacePreview$, icon, FANGOPTIONEN, fangGewaehlt$, fangVerfuegbar$, setzeFang,
 } from "./bindings";
 import { useValue } from "cs2/api";
 import { useTexte } from "./texte";
 import { brauchbar, Tooltip } from "./cs2-bausteine";
+import { useListenposition } from "./listenposition";
+import {
+  Aufklapper, hoechsterAnker, hoechsthoehePx, RAND_REM, SpaltenProReihe, useBildschirm, useRemPx,
+} from "./rahmen";
 
 /**
  * EIN TEXTFELD FUER ALLE EINGABEN DES PANELS.
@@ -97,28 +101,47 @@ export const Fenster = ({ titel, breite = 320, links = 0, oben = 0,
 
   const beginnen = (event: any) => {
     anker.current = {
-      mausX: event.clientX, mausY: event.clientY, x: pos.x, y: pos.y,
+      // Von der GEZEICHNETEN Stelle aus, nicht der gemerkten: ist das Fenster
+      // ins Bild geklemmt, liefe der Zug sonst erst ein Stueck ins Leere.
+      mausX: event.clientX, mausY: event.clientY, x: xPx / rem, y: yPx / rem,
     };
     setZug(true);
   };
   const bewegen = (event: any) => {
     if (!zug) return;
     setPos({
-      x: anker.current.x + (event.clientX - anker.current.mausX),
+      // Die Stelle steht in rem, die Maus liefert Pixel - umrechnen, sonst
+      // laeuft das Fenster ausserhalb von 1080p schneller als die Maus.
+      x: anker.current.x + (event.clientX - anker.current.mausX) / rem,
       // Bei unten verankertem Fenster laeuft y andersherum, sonst liefe es
       // der Maus davon.
       y: anker.current.y + (vonUnten ? -1 : 1)
-        * (event.clientY - anker.current.mausY),
+        * (event.clientY - anker.current.mausY) / rem,
     });
   };
   const beenden = () => setZug(false);
+
+  /*
+   * NIE GROESSER ALS DER BILDSCHIRM, NIE AUSSERHALB (2026-10-15).
+   * Breite und Hoehe sind nach oben begrenzt, der Inhalt laeuft; die Stelle
+   * wird beim Zeichnen ins Bild geklemmt, die gemerkte Stelle bleibt.
+   */
+  const rem = useRemPx();
+  const schirm = useBildschirm();
+  const randPx = RAND_REM * rem;
+  const breitePx = Math.min(breite * rem, schirm.breite - 2 * randPx);
+  const xPx = Math.max(0, Math.min(pos.x * rem, schirm.breite - breitePx));
+  const yPx = Math.max(0, Math.min(pos.y * rem,
+    hoechsterAnker(rem, schirm.hoehe, !vonUnten)));
+  const hoehePx = hoechsthoehePx(rem, schirm.hoehe,
+    vonUnten ? { unten: yPx } : { oben: yPx });
 
   return (
     <div
       className={styles.fenster}
       style={vonUnten
-        ? { left: `${pos.x}rem`, bottom: `${pos.y}rem`, width: `${breite}rem` }
-        : { left: `${pos.x}rem`, top: `${pos.y}rem`, width: `${breite}rem` }}
+        ? { left: `${xPx}px`, bottom: `${yPx}px`, width: `${breitePx}px`, maxHeight: `${hoehePx}px` }
+        : { left: `${xPx}px`, top: `${yPx}px`, width: `${breitePx}px`, maxHeight: `${hoehePx}px` }}
       onMouseMove={bewegen}
       onMouseUp={beenden}
       onMouseLeave={beenden}
@@ -446,9 +469,11 @@ interface ToggleProps {
   tooltip: string;
   value: boolean;
   onChange: (value: boolean) => void;
-  differsFromDefault: boolean;
-  onReset: () => void;
-  onSetDefault: () => void;
+  differsFromDefault?: boolean;
+  onReset?: () => void;
+  onSetDefault?: () => void;
+  /** Blinkt gelb: hier liegt die Loesung fuer eine fehlende Vorschau. */
+  blinkt?: boolean;
 }
 
 /**
@@ -458,8 +483,8 @@ interface ToggleProps {
  * tut es auch.
  */
 export const Toggle = ({ label, tooltip, value, onChange, differsFromDefault,
-                         onReset, onSetDefault }: ToggleProps) => (
-  <div className={styles.schalterReihe}>
+                         onReset, onSetDefault, blinkt }: ToggleProps) => (
+  <div className={`${styles.schalterReihe} ${blinkt ? styles.schalterBlinkt : ""}`}>
     <MitTooltip text={tooltip}>
       <div className={styles.schalterBereich} title={tooltip} aria-label={tooltip}>
         <span className={styles.label}>{label}</span>
@@ -475,12 +500,12 @@ export const Toggle = ({ label, tooltip, value, onChange, differsFromDefault,
         </button>
       </div>
     </MitTooltip>
-    <SettingActions
+    {onReset && onSetDefault ? <SettingActions
       label={label}
-      active={differsFromDefault}
+      active={differsFromDefault === true}
       onReset={onReset}
       onSetDefault={onSetDefault}
-    />
+    /> : null}
   </div>
 );
 
@@ -503,6 +528,8 @@ interface ModeProps {
   extra?: any;
   /** Eine volle Zeile unter den Kacheln. */
   unten?: any;
+  /** Ganzer Waehler ausgegraut; der gewaehlte Wert bleibt sichtbar. */
+  disabled?: boolean;
 }
 
 /** Drei kurze Moeglichkeiten nebeneinander lesen sich schneller als ein
@@ -517,8 +544,8 @@ interface ModeProps {
  */
 export const ModeChooser = ({ label, tooltip, value, options, ton, onChange,
                               differsFromDefault, onReset, onSetDefault,
-                              raster, extra, unten }: ModeProps) => (
-  <div className={styles.control}>
+                              raster, extra, unten, disabled }: ModeProps) => (
+  <div className={`${styles.control} ${disabled ? styles.controlOff : ""}`}>
     <div className={styles.controlHead}>
       <MitTooltip text={tooltip}>
         <span className={styles.label} title={tooltip} aria-label={tooltip}>{label}</span>
@@ -538,11 +565,11 @@ export const ModeChooser = ({ label, tooltip, value, options, ton, onChange,
           <button
             className={`${raster ? styles.modeKachel : styles.mode}
               ${option.id === value ? styles[`modeAktiv${ton}`] : ""}
-              ${option.disabled ? styles.modeOff : ""}`}
-            aria-disabled={option.disabled}
+              ${option.disabled || disabled ? styles.modeOff : ""}`}
+            aria-disabled={option.disabled || disabled}
             aria-label={option.tooltip}
             title={option.tooltip}
-            onClick={() => { if (!option.disabled) onChange(option.id); }}
+            onClick={() => { if (!option.disabled && !disabled) onChange(option.id); }}
           >
             {option.text}
           </button>
@@ -592,6 +619,45 @@ interface SpalteProps {
  * allen drei Gruppen derselbe Balken, und mit 14 rem kleiner als die
  * Beschriftungen darunter.
  */
+/**
+ * DIE GRUPPE DER ABSCHNITTE - mit Reihen, die das Panel ausrechnet.
+ *
+ * Steht `SpaltenProReihe` auf N > 0, werden die Abschnitte (`Spalte`) in
+ * Reihen zu je N gelegt, alle gleich breit; eine kurze letzte Reihe wird mit
+ * Luecken aufgefuellt, damit die Breiten gleich bleiben. Alles andere (z. B.
+ * die Werkzeugzeile im Debug-Reiter) bekommt eine eigene volle Zeile.
+ * Versteckte Abschnitte zaehlen nicht mit. Bei 0 bleibt alles wie es ist -
+ * hochkant stapelt das Stylesheet.
+ */
+export const SpaltenGruppe = ({ children }: { children: any }) => {
+  const proReihe = useContext(SpaltenProReihe);
+  const teile = Children.toArray(children).filter((k) =>
+    !(isValidElement(k) && (k.props as any)?.versteckt));
+  if (proReihe <= 0) return <div className={styles.spaltenGruppe}>{teile}</div>;
+  /* Weniger Abschnitte als Platz: die vorhandenen teilen sich die Reihe,
+     statt einer schmalen Spalte mit leeren Luecken daneben (Debug zeigt
+     immer nur ein Werkzeug). */
+  const anzahl = teile.filter((k) => isValidElement(k) && k.type === Spalte).length;
+  const n = Math.max(1, Math.min(proReihe, anzahl));
+  const reihen: any[] = [];
+  let puffer: any[] = [];
+  const leeren = () => {
+    for (let i = 0; i < puffer.length; i += n) {
+      const stueck = puffer.slice(i, i + n);
+      while (stueck.length < n)
+        stueck.push(<div key={`luecke${stueck.length}`} className={styles.spaltenLuecke} />);
+      reihen.push(<div key={`reihe${reihen.length}`} className={styles.spaltenReihe}>{stueck}</div>);
+    }
+    puffer = [];
+  };
+  teile.forEach((k) => {
+    if (isValidElement(k) && k.type === Spalte) puffer.push(k);
+    else { leeren(); reihen.push(k); }
+  });
+  leeren();
+  return <div className={`${styles.spaltenGruppe} ${styles.spaltenGruppeReihen}`}>{reihen}</div>;
+};
+
 export const Spalte = ({ title, ton, breit, titleTooltip, bereichTooltip,
                          einklappbar, offen = true, onKlick, versteckt,
                          children }: SpalteProps) => {
@@ -651,6 +717,7 @@ export interface Flaeche {
 }
 
 interface AuswahlProps {
+  scrollSchluessel: string;
   label: string;
   tooltip: string;
   value: string;
@@ -670,6 +737,7 @@ interface AuswahlProps {
      Parzellenboden verlangt: leer heisst dort AUS, nicht "wie
      Dekoration", und das muss man sehen koennen. */
   ausLabel?: string;
+  surfaceSlot?: "road" | "deco" | "zoning";
 }
 
 /**
@@ -705,12 +773,13 @@ interface AuswahlProps {
  */
 let schliesseOffeneAuswahl: (() => void) | null = null;
 
-export const Auswahl = ({ label, tooltip, value, options, ton, onChange, differsFromDefault,
+export const Auswahl = ({ scrollSchluessel, label, tooltip, value, options, ton, onChange, differsFromDefault,
                          onReset, onSetDefault,
-                         kopfSchalter, ausLabel }: AuswahlProps) => {
+                         kopfSchalter, ausLabel, surfaceSlot }: AuswahlProps) => {
   const [offen, setOffen] = useState(false);
   const [suche, setSuche] = useState("");
   const t = useTexte();
+  const preview = useValue(surfacePreview$);
   const gewaehlt = options.find((f) => f.name === value);
   const gesucht = suche.trim().toLowerCase();
   const sichtbar = gesucht === ""
@@ -718,20 +787,29 @@ export const Auswahl = ({ label, tooltip, value, options, ton, onChange, differs
     : options.filter((f) => f.name.toLowerCase().includes(gesucht)
         || f.titel.toLowerCase().includes(gesucht));
   const wurzel = useRef<HTMLDivElement>(null);
+  /* Die Liste liegt im Portal, also NICHT in `wurzel` - ein Klick in sie
+     muss trotzdem als "innen" gelten. */
+  const liste = useRef<HTMLElement | null>(null);
+  const listenposition = useListenposition(scrollSchluessel, offen, gesucht !== "",
+    sichtbar.length + (ausLabel ? 1 : 0));
   useEffect(() => {
     if (!offen) { setSuche(""); return; }
     const schliessen = () => setOffen(false);
+    const taste = (e: KeyboardEvent) => { if (e.key === "Escape") schliessen(); };
     if (schliesseOffeneAuswahl) schliesseOffeneAuswahl();
     schliesseOffeneAuswahl = schliessen;
     const klick = (e: MouseEvent) => {
-      if (!wurzel.current?.contains(e.target as Node)) schliessen();
+      const ziel = e.target as Node;
+      if (!wurzel.current?.contains(ziel) && !liste.current?.contains(ziel)) schliessen();
     };
     window.addEventListener("mousedown", klick);
+    window.addEventListener("keydown", taste);
     return () => {
+      window.removeEventListener("keydown", taste);
       window.removeEventListener("mousedown", klick);
       if (schliesseOffeneAuswahl === schliessen) schliesseOffeneAuswahl = null;
     };
-  }, [offen]);
+  }, [offen, surfaceSlot]);
   return (
     <div ref={wurzel} className={`${styles.control} ${styles.auswahl}`}>
       <div className={styles.flaechenFunktionsZeile}>
@@ -780,10 +858,10 @@ export const Auswahl = ({ label, tooltip, value, options, ton, onChange, differs
               onSetDefault={onSetDefault}
             />
           ) : null}
-          {kopfSchalter ? (
+          {kopfSchalter?.onReset && kopfSchalter.onSetDefault ? (
             <SettingActions
               label={kopfSchalter.label}
-              active={kopfSchalter.differsFromDefault}
+              active={kopfSchalter.differsFromDefault === true}
               onReset={kopfSchalter.onReset}
               onSetDefault={kopfSchalter.onSetDefault}
             />
@@ -791,16 +869,18 @@ export const Auswahl = ({ label, tooltip, value, options, ton, onChange, differs
         </div>
       </div>
       {offen ? (
-        <div className={styles.flaechenFenster}>
+        <Aufklapper anker={wurzel} richtung="oben"
+          klasse={styles.flaechenFenster} klasseVorOrt={styles.flaechenFensterVorOrt}
+          innenRef={(el) => { liste.current = el; }}>
           <Suchfeld wert={suche} onChange={setSuche} text={t.flaechenSuche} />
-          <div className={styles.flaechenGitter}>
+          <div className={styles.flaechenGitter} {...listenposition}>
             {ausLabel ? (
               <button
                 key="__aus"
                 className={`${styles.flaecheKachel} ${
                   value ? "" : styles[`flaecheAktiv${ton}`]}`}
                 title={ausLabel}
-                onClick={() => { onChange(""); setOffen(false); }}
+                onClick={() => { onChange(""); if (!preview || !surfaceSlot) setOffen(false); }}
               >
                 <span className={styles.flaecheOhneBild} />
                 <span className={styles.flaecheName}>{ausLabel}</span>
@@ -812,7 +892,7 @@ export const Auswahl = ({ label, tooltip, value, options, ton, onChange, differs
                 className={`${styles.flaecheKachel} ${
                   flaeche.name === value ? styles[`flaecheAktiv${ton}`] : ""}`}
                 title={flaeche.titel}
-                onClick={() => { onChange(flaeche.name); setOffen(false); }}
+                onClick={() => { onChange(flaeche.name); if (!preview || !surfaceSlot) setOffen(false); }}
               >
                 {flaeche.bild
                   ? <img className={styles.flaecheBild} src={flaeche.bild} />
@@ -824,7 +904,7 @@ export const Auswahl = ({ label, tooltip, value, options, ton, onChange, differs
               <div className={styles.flaechenLeer}>{t.flaechenKeineTreffer}</div>
             ) : null}
           </div>
-        </div>
+        </Aufklapper>
       ) : null}
     </div>
   );

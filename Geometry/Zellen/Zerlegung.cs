@@ -10,11 +10,14 @@ namespace ParkingLotTool.Geometry.Zellen
 
         internal Knoten Neu(Punkt punkt) => new Knoten(_naechsteId++, punkt);
         internal int Anzahl => _naechsteId;
+        internal void Fortsetzen(int anzahl) => _naechsteId = anzahl;
     }
 
     internal sealed class Linienregister
     {
         private int _naechsteId;
+        internal int Anzahl => _naechsteId;
+        internal void Fortsetzen(int anzahl) => _naechsteId = anzahl;
 
         internal Linie Aussenkante(int index) =>
             new Linie(_naechsteId++, Linienart.Aussenkante, $"Aussenkante {index}");
@@ -226,6 +229,16 @@ namespace ParkingLotTool.Geometry.Zellen
                 var delta = q - b;
                 var strahlparameter = Geometrie.Kreuz(delta, kantenvektor) / nenner;
                 var kantenparameter = Geometrie.Kreuz(delta, strahl) / nenner;
+                // Trifft der Strahl eine Ecke, muss das als Ecke erkannt
+                // werden (Parameter genau 0 oder 1, siehe `Zerlege`). An der
+                // L-Form mit gestrecktem Punkt (0/60) traf die verlaengerte
+                // Innenkante diesen Punkt mit 1e-15 daneben; daraus wurde ein
+                // Knoten im Kanteninneren und ein entartetes Teil (2026-10-08).
+                var kantenlaenge = Geometrie.Laenge(kantenvektor);
+                if (Math.Abs(kantenparameter) * kantenlaenge <= 1e-7)
+                    kantenparameter = 0;
+                else if (Math.Abs(1 - kantenparameter) * kantenlaenge <= 1e-7)
+                    kantenparameter = 1;
                 if (strahlparameter <= 0 || kantenparameter < 0 || kantenparameter > 1)
                     continue;
                 if (strahlparameter >= besterStrahlparameter) continue;
@@ -312,6 +325,10 @@ namespace ParkingLotTool.Geometry.Zellen
                     (int Quelllinie, int Schnittlinie, int Knoten, int KanteA, int KanteB),
                     Beobachtung>();
 
+        // Nachbarkanten brauchen nur Beobachtungen ihrer Schnittlinie.
+        private readonly Dictionary<int, List<Beobachtung>> _beobachtungenJeLinie
+            = new Dictionary<int, List<Beobachtung>>();
+
         private sealed class Beobachtung
         {
             internal Linie Quelllinie { get; set; }
@@ -340,8 +357,8 @@ namespace ParkingLotTool.Geometry.Zellen
             IReadOnlyList<Polygon> polygone,
             Linie schnittlinie)
         {
-            var einsaetze = Schnittbeobachtungen
-                .Where(wert => wert.Schnittlinie.Id == schnittlinie.Id)
+            if (!_beobachtungenJeLinie.TryGetValue(schnittlinie.Id, out var beobachtungen)) return;
+            var einsaetze = beobachtungen
                 .Select(wert => new
                 {
                     wert.Quellkante,
@@ -409,13 +426,13 @@ namespace ParkingLotTool.Geometry.Zellen
         {
             var hatMinus = false;
             var hatPlus = false;
-            foreach (var punkt in polygon.Punkte)
+            for (var i = 0; i < polygon.Anzahl; i++)
             {
-                var seite = schnittlinie.Seite(punkt);
+                var seite = schnittlinie.Seite(polygon.Ecken[i].Knoten.Punkt);
                 if (seite < 0) hatMinus = true;
                 if (seite > 0) hatPlus = true;
             }
-            if (!hatMinus || !hatPlus) return new[] { polygon };
+            if (!hatMinus || !hatPlus) return polygon.Einzeln();
             return new[]
             {
                 SchneideHalbebene(polygon, schnittlinie, true),
@@ -442,7 +459,7 @@ namespace ParkingLotTool.Geometry.Zellen
                 Geometrie.Mittelwert(polygon) - segmentanfang,
                 richtung) / laengenquadrat;
             if (mittenparameter < 0 || mittenparameter > 1)
-                return new[] { polygon };
+                return polygon.Einzeln();
 
             var parameter = new List<double>();
             for (var i = 0; i < polygon.Anzahl; i++)
@@ -463,7 +480,7 @@ namespace ParkingLotTool.Geometry.Zellen
                 }
             }
             if (parameter.Count < 2 || parameter.Max() <= 0 || parameter.Min() >= 1)
-                return new[] { polygon };
+                return polygon.Einzeln();
             return Teile(polygon, schnittlinie);
         }
 
@@ -648,6 +665,9 @@ namespace ParkingLotTool.Geometry.Zellen
                     Quellkante = quellkante,
                 };
                 _beobachtungen.Add(schluessel, beobachtung);
+                if (!_beobachtungenJeLinie.TryGetValue(schnittlinie.Id, out var liste))
+                    _beobachtungenJeLinie.Add(schnittlinie.Id, liste = new List<Beobachtung>());
+                liste.Add(beobachtung);
             }
             beobachtung.Anfragen++;
         }

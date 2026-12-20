@@ -62,6 +62,26 @@ namespace ParkingLotTool.Tools
      */
     public sealed partial class ParkingLotApronPrefabSystem : GameSystemBase
     {
+        /**
+         * DIE GROSSEN FLAECHEN ZEICHNEN NICHT AUF STRASSEN (Issue #22).
+         *
+         * Mit der Ebene `Roads` erschienen Asphalt und Gras eines Parkplatzes
+         * unter einer Bruecke auf deren Fahrbahn - je weiter herausgezoomt und
+         * je senkrechter, desto mehr. Der Flaechenshader des Spiels prueft im
+         * Fragment nur Grundriss und Ebene, keine Hoehe (Codex 26.10., Shader
+         * aus resources.assets, Bericht ANALYSE-ISSUE22-BRUECKE). Im Spiel
+         * bestaetigt: alle Klone ohne `Roads` - Bruecke sauber.
+         *
+         * `Roads` brauchen nur die Stuecke, die WIRKLICH auf einer Strasse
+         * liegen sollen: die Alley im Parkplatz und die Vorflaeche zur
+         * Stadtstrasse. Dafuer gibt es die Gruppe "Strassenbelag"
+         * (ParkingLotAreaPreviewDefinitions) mit dem Vorflaechen-Klon. Die
+         * raeumenden Klone (Asphalt, Gras) bedecken grosse Flaechen und
+         * bleiben auf dem Gelaende. Abgeleitet aus dem Schluessel, weil der
+         * zugleich der Klonname im Spielstand ist.
+         */
+        private static bool ZeichnetAufStrassen(Eintrag eintrag) => !eintrag.Raeumt;
+
         private sealed class Eintrag
         {
             public Entity Original;
@@ -108,6 +128,16 @@ namespace ParkingLotTool.Tools
             _flaechenprefabs = GetEntityQuery(
                 ComponentType.ReadOnly<SurfaceData>(),
                 ComponentType.ReadOnly<PrefabData>());
+        }
+
+        /** Ist `prefab` ein Klon mit Strassen-Ebene (Vorflaeche, Alley-Belag, Fahrbahn)? Sync-Schritt 16. */
+        internal bool IstStrassenklon(Entity prefab)
+        {
+            foreach (var e in _eintraege.Values)
+                if (e.Bereit && e.KlonEntity == prefab && !e.Raeumt
+                    && e.Prioritaetsaufschlag == ParkingLotTool.Geometry.Flaechenklonname.Vorflaeche)
+                    return true;
+            return false;
         }
 
         /**
@@ -320,13 +350,17 @@ namespace ParkingLotTool.Tools
                     + "gemerkten Flaechenklonen beim Start angefordert.");
                 return;
             }
-            Mod.log.Error($"PLT-Vorflaeche: {gefunden} von {gemerkt.Count} "
-                + "gemerkten Flaechenklonen angefordert; NICHT GEFUNDEN nach "
+            // Die Liste gilt fuer ALLE Spielstaende: ob dieser hier das Vorbild
+            // ueberhaupt benutzt, ist an dieser Stelle unbekannt. Am 19.10. war
+            // ein abgeschaltetes Asset-Pack nirgends mehr verbaut - die alte
+            // Fehlermeldung behauptete trotzdem kaputte Flaechen.
+            Mod.log.Warn($"PLT-Vorflaeche: {gefunden} von {gemerkt.Count} "
+                + "gemerkten Flaechenklonen angefordert; Vorbild NICHT GEFUNDEN nach "
                 + _saeversuche + " Zyklen: " + string.Join(", ", offen)
-                + ". Flaechen dieser Vorbilder zeigen im Spielstand auf ein "
-                + "totes Prefab und erscheinen ohne Material (hell, kein "
-                + "Gras). Liefert ein Mod dieses Vorbild, ist er nicht "
-                + "geladen oder heisst inzwischen anders.");
+                + ". Nutzt ein Spielstand Vorflaechen aus diesem Vorbild, "
+                + "erscheinen sie ohne Material (hell, kein Gras) - dann ist "
+                + "der liefernde Mod nicht geladen oder heisst inzwischen "
+                + "anders. Ist es nirgends verbaut, ist das harmlos.");
         }
 
         private bool _prioritaetenGemeldet;
@@ -468,7 +502,10 @@ namespace ParkingLotTool.Tools
             RetteToteFlaechen();
             foreach (var eintrag in _eintraege.Values)
             {
-                if (eintrag.Fehler || eintrag.Bereit) continue;
+                // Aufgegeben heisst fertig mit Pruefen: sonst schrieb jeder
+                // weitere Zyklus die AUFGEGEBEN-Meldung samt Stack ins Log
+                // (Spielerbericht 1.1.1: 15-20 je Sekunde, 60 -> 15 FPS).
+                if (eintrag.Fehler || eintrag.Bereit || eintrag.Aufgegeben) continue;
 
                 if (eintrag.KlonEntity == Entity.Null)
                 {
@@ -552,6 +589,9 @@ namespace ParkingLotTool.Tools
                 foreach (var bauteil in original.components)
                 {
                     if (bauteil == null) continue;
+                    // Muster erbt nur Material, niemals Terraforming, Kosten, Effekte oder Unterteile.
+                    if (ParkingLotPreviewStyle.IstMusterPrioritaet(eintrag.Prioritaetsaufschlag)
+                        && !eintrag.Raeumt && !(bauteil is RenderedArea)) continue;
 
                     /*
                      * `SpawnableArea` NICHT MITKOPIEREN - DAS IST DIE
@@ -625,6 +665,9 @@ namespace ParkingLotTool.Tools
                     klon.AddComponentFrom(bauteil);
                 }
 
+                if (ParkingLotPreviewStyle.IstMusterPrioritaet(eintrag.Prioritaetsaufschlag) && !eintrag.Raeumt)
+                    klon.AddComponent<ParkingLotMusterkennung>();
+
                 var originalGerendert = original.GetComponent<RenderedArea>();
                 var klonGerendert = klon.GetComponent<RenderedArea>();
                 if (originalGerendert == null || klonGerendert == null)
@@ -636,8 +679,13 @@ namespace ParkingLotTool.Tools
                 }
 
                 eintrag.OriginalMaske = originalGerendert.m_DecalLayerMask;
-                klonGerendert.m_DecalLayerMask = eintrag.OriginalMaske
-                    | DecalLayers.Terrain | DecalLayers.Roads;
+                // Ob der Klon auf Strassen zeichnet, entscheiden WIR, nicht
+                // das Original: Asset-Belaege (G87, EAI) tragen selbst
+                // `Roads`. Geerbt zeichnete der Raeumbelag auf Bruecken (#22),
+                // und die Abnahme unten wurde nie wahr (#24, #25).
+                klonGerendert.m_DecalLayerMask = (eintrag.OriginalMaske & ~DecalLayers.Roads)
+                    | DecalLayers.Terrain
+                    | (ZeichnetAufStrassen(eintrag) ? DecalLayers.Roads : 0);
 
                 /*
                  * ZEICHENREIHENFOLGE - hoeher heisst spaeter und damit oben.
@@ -694,6 +742,8 @@ namespace ParkingLotTool.Tools
                  * sondern derselbe Wert.
                  */
 
+                // Find It listet jedes Flaechenprefab, auch ohne UIObject (BUG-35).
+                ParkingLotFahrprefabKopie.Verstecke(klon);
                 if (!_prefabSystem.AddPrefab(klon))
                 {
                     Fehlschlag(eintrag, "PrefabSystem.AddPrefab gab false zurueck.");
@@ -816,7 +866,7 @@ namespace ParkingLotTool.Tools
             var eigenerStapel = originalBatch >= 0
                 && stapel.m_BatchIndex != originalBatch;
             var maskeStimmt = (klonMaske & DecalLayers.Terrain) != 0
-                && (klonMaske & DecalLayers.Roads) != 0;
+                && ((klonMaske & DecalLayers.Roads) != 0) == ZeichnetAufStrassen(eintrag);
             var originalUnveraendert = originalMaske == eintrag.OriginalMaske;
             var raeumflagStimmt = ((geometrie.m_Flags
                 & GeometryFlags.CanOverrideObjects) != 0) == eintrag.Raeumt;

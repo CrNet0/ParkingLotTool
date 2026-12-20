@@ -35,7 +35,10 @@ namespace ParkingLotTool.Tools
             TryReadBuildText(texte, 5, out var zoningstrasse);
             kontext = new ParkingLotBaukontext(lot, zettel, punkte, zugaenge,
                 ausrichtungen, schnitte, zonen, strasse, deko, zoning,
-                vegetation, zoningstrasse, seiten, rand, bus);
+                vegetation, zoningstrasse, seiten, rand, bus)
+            {
+                Kurven = ParkingLotKurvenzettelPuffer.Lies(em, lot),
+            };
             var messung = $"PLT-Hintergrund: Bauzettelkopie Lot {lot.Index}; "
                 + $"Punkte {punkte.Length}, Zugaenge {zugaenge.Length}, "
                 + $"Zoning {zonen?.Length ?? 0}, Seiten {seiten.Count}, "
@@ -68,6 +71,12 @@ namespace ParkingLotTool.Tools
             surfaceRoad = string.Empty;
             surfaceDecoration = string.Empty;
             surfaceZoning = string.Empty;
+            if (ParkingLotFassungsschutz.Fremd)
+            {
+                // Ein Bauzettel war aus einer neueren Fassung: alle sind versetzt gelesen.
+                reason = ParkingLotTexte.T("baukontextLeser.newerSaveFormat");
+                return false;
+            }
             reason = ParkingLotTexte.T("baukontextLeser.buildReceiptMissing");
             if (lot == Entity.Null || !EntityManager.Exists(lot)
                 || !Vollstaendig(EntityManager, lot)) return false;
@@ -288,10 +297,12 @@ namespace ParkingLotTool.Tools
                 seitenGelesen.Append(seitenplan[i].Links ? "links " : "rechts ")
                     .Append(seitenplan[i].Aus ? "AUS" : "an");
             }
-            Mod.log.Info("PLT-Zoningseitenplan GELESEN: " + seitenplan.Count
-                + " Handschaltung(en)"
-                + (seitenplan.Count > 0 ? " - " + seitenGelesen : string.Empty)
-                + ". Der Leser veraendert keine Panelwahl.");
+            // Ohne Handschaltung gibt es nichts zu sagen (vorher 130-mal
+            // "0 Handschaltung(en)" je Sync, 29.10.2026).
+            if (seitenplan.Count > 0)
+                Mod.log.Info("PLT-Zoningseitenplan GELESEN: " + seitenplan.Count
+                    + " Handschaltung(en) - " + seitenGelesen
+                    + ". Der Leser veraendert keine Panelwahl.");
             if (EntityManager.HasBuffer<ParkingLotBuildBusStop>(lot))
             {
                 var busPuffer = EntityManager.GetBuffer<ParkingLotBuildBusStop>(lot,

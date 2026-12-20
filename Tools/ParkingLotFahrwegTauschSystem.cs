@@ -5,6 +5,7 @@ using Game.Net;
 using Game.Prefabs;
 using Game.SceneFlow;
 using Game.Tools;
+using ParkingLotTool.Geometry;
 using Unity.Entities;
 using UnityEngine.Scripting;
 
@@ -23,6 +24,8 @@ namespace ParkingLotTool.Tools
     public sealed partial class ParkingLotFahrwegTauschSystem : GameSystemBase
     {
         private readonly List<Entity> _warteschlange = new();
+        private readonly Dictionary<Entity, int> _wartetSeit = new();
+        private readonly Dictionary<Entity, Auftragskennung> _auftraege = new();
         private ToolSystem _toolSystem;
         private ParkingLotFahrwegTauschWerkzeug _werkzeug;
         private ParkingLotToolSystem _plt;
@@ -44,22 +47,38 @@ namespace ParkingLotTool.Tools
             _werkzeug = World.GetOrCreateSystemManaged<ParkingLotFahrwegTauschWerkzeug>();
             _plt = World.GetOrCreateSystemManaged<ParkingLotToolSystem>();
             _prefabs = World.GetOrCreateSystemManaged<PrefabSystem>();
-            _werkzeug.Fertig = Fertig;
         }
 
-        internal void Einreihen(Entity lot)
+        internal bool Einreihen(Entity lot, Auftragskennung id)
         {
-            if (_warteschlange.Contains(lot)) return;
+            if (_auftraege.ContainsKey(lot)) return false;
+            if (!World.GetOrCreateSystemManaged<ParkingLotAuftragsSystem>().Annehmen(id, lot, Auftragsarbeiter.Fahrweg)) return false;
+            _auftraege.Add(lot, id);
             _warteschlange.Add(lot);
-            Mod.log.Info($"PLT-Fahrwegtausch: Lot {lot.Index} eingereiht; offen {Offen}.");
+            _wartetSeit[lot] = UnityEngine.Time.frameCount;
+            return true;
         }
 
         /** Die alten Vanilla-Fahrwege eines Lots samt Ziel-Klon und Besitzer. */
         internal List<(Entity Kante, Entity Ziel, Entity Besitzer)> Plan(Entity lot)
         {
             var plan = new List<(Entity, Entity, Entity)>();
-            if (!EntityManager.Exists(lot) || !EntityManager.HasComponent<ParkingLotCarrierReference>(lot)) return plan;
             var fahr = World.GetOrCreateSystemManaged<ParkingLotFahrprefabSystem>();
+            foreach (var (kante, name, besitzer) in AlteFahrwege(lot))
+            {
+                // Ein fehlender Klon bedeutet "noch nicht bereit", niemals
+                // "nichts zu tun". Auch keine halbe Migration uebernehmen.
+                if (!fahr.TryWeg(name, out var ziel) || !EntityManager.Exists(ziel)) return null;
+                plan.Add((kante, ziel, besitzer));
+            }
+            return plan;
+        }
+
+        private List<(Entity Kante, string Name, Entity Besitzer)> AlteFahrwege(Entity lot)
+        {
+            var plan = new List<(Entity, string, Entity)>();
+            if (!EntityManager.Exists(lot) || !EntityManager.HasComponent<ParkingLotCarrierReference>(lot)) return plan;
+            if (EntityManager.HasComponent<Deleted>(lot)) return plan;
             var gesehen = new HashSet<Entity>();
             var traeger = EntityManager.GetComponentData<ParkingLotCarrierReference>(lot).Carrier;
             foreach (var besitzer in new[] { lot, traeger })
@@ -72,15 +91,18 @@ namespace ParkingLotTool.Tools
                     if (!gesehen.Add(e) || !EntityManager.Exists(e) || EntityManager.HasComponent<Deleted>(e)
                         || EntityManager.HasComponent<Temp>(e) || !EntityManager.HasComponent<Edge>(e)
                         || !EntityManager.HasComponent<PrefabRef>(e) || !EntityManager.HasComponent<Owner>(e)) continue;
-                    var name = _prefabs.GetPrefabName(EntityManager.GetComponentData<PrefabRef>(e).m_Prefab);
-                    if (!ParkingLotFahrregeln.IstFahrweg(name) || !fahr.TryWeg(name, out var ziel)) continue;
-                    plan.Add((e, ziel, EntityManager.GetComponentData<Owner>(e).m_Owner));
+                    var pf = EntityManager.GetComponentData<PrefabRef>(e).m_Prefab;
+                    var owner = EntityManager.GetComponentData<Owner>(e).m_Owner;
+                    if (owner != lot && owner != traeger) continue;
+                    if (!EntityManager.Exists(pf) || !_prefabs.TryGetPrefab<PrefabBase>(pf, out var value)
+                        || value == null || !ParkingLotFahrregeln.IstFahrweg(value.name)) continue;
+                    plan.Add((e, value.name, owner));
                 }
             }
             return plan;
         }
 
-        internal bool BrauchtTausch(Entity lot) => Plan(lot).Count > 0;
+        internal bool BrauchtTausch(Entity lot) => AlteFahrwege(lot).Count > 0;
 
         /** Beim Laden alles vergessen (1.0.6): Entities der alten Welt, haengender Tausch. */
         [Preserve]
@@ -91,6 +113,8 @@ namespace ParkingLotTool.Tools
                 Mod.log.Info($"PLT-Fahrwegtausch: Laden - {_warteschlange.Count} eingereiht, Werkzeug "
                     + $"{(_werkzeug.Beschaeftigt ? "beschaeftigt" : "frei")} verworfen.");
             _warteschlange.Clear();
+            _wartetSeit.Clear();
+            _auftraege.Clear();
             _vorher = null;
             _alleOk = true;
             _ruheBis = 0;
@@ -106,22 +130,68 @@ namespace ParkingLotTool.Tools
             if (_warteschlange.Count == 0) return;
             // Nie zwei Tauschwerkzeuge gleichzeitig: jedes setzt das aktive Werkzeug.
             if (World.GetOrCreateSystemManaged<ParkingLotBestandsTauschSystem>().WerkzeugLaeuft) return;
+            if (World.GetOrCreateSystemManaged<ParkingLotFlaechenSyncSystem>().Laeuft) return;
             if (UnityEngine.Time.frameCount < _ruheBis) return;
             // Ein Werkzeugwechsel wuerde einen laufenden Entwurf verwerfen.
             if (_toolSystem.activeTool == _plt && _plt.ArbeitetGerade) return;
             var lot = _warteschlange[0];
-            _warteschlange.RemoveAt(0);
-            var plan = Plan(lot);
-            if (plan.Count == 0) { Fertig(lot, true, "nichts zu tauschen"); return; }
+            var id = _auftraege[lot];
+            var auftraege = World.GetOrCreateSystemManaged<ParkingLotAuftragsSystem>();
+            if (!auftraege.Gilt(id))
+            {
+                _warteschlange.RemoveAt(0); _wartetSeit.Remove(lot); _auftraege.Remove(lot);
+                return;
+            }
+            List<(Entity Kante, Entity Ziel, Entity Besitzer)> plan = null;
+            System.Exception planFehler = null;
+            try { plan = Plan(lot); }
+            catch (System.Exception x) { planFehler = x; }
+            if (planFehler != null)
+            {
+                _warteschlange.RemoveAt(0); _wartetSeit.Remove(lot);
+                auftraege.Starte(id);
+                Fertig(id, lot, false, "Planung fehlgeschlagen: " + planFehler.Message);
+                return;
+            }
+            if (plan == null)
+            {
+                if (UnityEngine.Time.frameCount - _wartetSeit[lot] < 600) return;
+                _warteschlange.RemoveAt(0); _wartetSeit.Remove(lot);
+                auftraege.Starte(id);
+                Fertig(id, lot, false, "Ziel-Prefab nach 600 Bildern nicht bereit; kein Weg ersetzt");
+                return;
+            }
+            _warteschlange.RemoveAt(0); _wartetSeit.Remove(lot);
+            if (!auftraege.Starte(id)) return;
+            if (plan.Count == 0) { Fertig(id, lot, true, "nichts zu tauschen"); return; }
             if (_toolSystem.activeTool != _werkzeug) _vorher = _toolSystem.activeTool;
-            _werkzeug.Starte(lot, plan);
-            _toolSystem.activeTool = _werkzeug;
+            try
+            {
+                _werkzeug.Fertig = (e, ok, text) => Fertig(id, e, ok, text);
+                _werkzeug.Starte(lot, plan, id);
+                _toolSystem.activeTool = _werkzeug;
+            }
+            catch (System.Exception x)
+            {
+                _werkzeug.Zuruecksetzen();
+                Fertig(id, lot, false, "Uebergabe fehlgeschlagen: " + x.Message);
+            }
         }
 
-        private void Fertig(Entity lot, bool ok, string text)
+        private void Fertig(Auftragskennung id, Entity lot, bool ok, string text)
         {
+            var auftraege = World.GetOrCreateSystemManaged<ParkingLotAuftragsSystem>();
+            if (!_auftraege.TryGetValue(lot, out var erwartet) || erwartet != id || !auftraege.DarfAnwenden(id)) return;
+            _auftraege.Remove(lot);
+            try { Mod.log.Info($"PLT-Fahrwegtausch: Lot {lot.Index}, Erfolg={ok}: {text}."); }
+            catch (System.Exception) { }
             if (!ok) _alleOk = false;
-            World.GetOrCreateSystemManaged<ParkingLotSyncSystem>().MeldeHintergrundEnde(lot, lot, ok);
+            try { auftraege.Beende(id, lot, ok); }
+            finally { WerkzeugFreigeben(); }
+        }
+
+        private void WerkzeugFreigeben()
+        {
             _ruheBis = UnityEngine.Time.frameCount + 10;
             if (_warteschlange.Count > 0) return;
             // Alles erledigt: voriges Werkzeug zurueck (oeffnet ein vorher

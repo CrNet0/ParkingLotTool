@@ -25,7 +25,7 @@ namespace ParkingLotTool.Tools
      *      liest `Sprachtexte` zuerst dort nach.
      *
      * Bei einer ausdruecklich gewaehlten Sprache gilt nur die Datei: wer
-     * "English", "Deutsch" oder "Portugues" waehlt, soll genau die bekommen.
+     * etwa "English" oder "Portugues" waehlt, soll genau die bekommen.
      */
     internal static class ParkingLotSprachdateien
     {
@@ -198,6 +198,8 @@ namespace ParkingLotTool.Tools
                 foreach (var e in akt)
                     if (e.Key.StartsWith("ui.", StringComparison.Ordinal))
                         aus[e.Key.Substring(3)] = Sprachtexte.Roh(e.Key);
+            var mehrzahl = Sprachtexte.Mehrzahltabelle(Sprachtexte.Aktiv);
+            if (mehrzahl != null) aus["#mehrzahl"] = mehrzahl;
             return JsonConvert.SerializeObject(aus);
         }
     }

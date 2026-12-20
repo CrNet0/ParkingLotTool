@@ -85,6 +85,25 @@ namespace ParkingLotTool.Geometry
                 + "bekommen sie nach diesem Zettel. Grund (2026-10-06): das Wiederherstellen des "
                 + "Bauplans schrieb bis 1.0.5 die Panelwahl als Zettel, ohne Laternen zu bauen - "
                 + "Schritt 11 hielt sich dann fuer erledigt."),
+            new Schritt(13, "FlaechenFuerCs2",
+                "Flaechen, die CS2 verworfen hat (Entity ohne Dreiecke, im Spiel nackter Boden), werden "
+                + "durch Stuecke aus ihren eigenen Ecken ersetzt, die CS2 annimmt (2026-10-08). Grund: "
+                + "CS2 rueckt jede Flaeche 0,1 m ein; ein Detail unter etwa 0,2 m liess die ganze Flaeche "
+                + "fallen. Kein Neubau; Prefab, Besitzer und Hoehen bleiben."),
+            new Schritt(14, "BegleiterAnStrasse",
+                "Unverbundene Wirtschaftsbegleiter an vorhandenen Zufahrten kommen an die fertige "
+                + "Strassenkante. CS2 berechnet den Gebaeudeanschluss per Updated neu; Erfolg erst "
+                + "mit RoadEdge und ConnectedBuilding. Keine neuen Netze, kein Parkplatz-Neubau."),
+            new Schritt(15, "BegleiterAnStrasseNachpruefen",
+                "Wie Schritt 14, fuer Parkplaetze, die ihn schon als erledigt fuehren (2026-10-12): "
+                + "Neubau und Edit setzten den Stand vor der Anbindung; scheiterte sie, galt der "
+                + "Parkplatz trotzdem als aktuell. Ohne Strasse findet niemand zur Arbeit (0/4)."),
+            new Schritt(16, "FlaechenNeuAufbauen",
+                "Parkplaetze mit Autozufahrt oder Alley bekommen ihre Flaechen neu, genau wie ein Neubau sie "
+                + "heute plant (2026-10-28, Issue #22): seit dem Bruecken-Fix zeichnet der Asphalt nur aufs "
+                + "Gelaende; Alley, Vorflaeche und Knoten der Randstrasse brauchen die Fahrbahn-Ebene mit "
+                + "Strassen-Ebene. Nur Flaechen, Wege bleiben; die alten fallen erst, wenn CS2 alle neuen "
+                + "angenommen hat. Wege und Objekte bleiben unberuehrt."),
         };
 
         /** Der Stand, den ein heute gebauter Parkplatz hat. */

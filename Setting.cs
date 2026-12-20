@@ -387,6 +387,47 @@ namespace ParkingLotTool
         [SettingsUIHidden]
         public string Flaechenklone { get; set; } = string.Empty;
 
+        /** Darstellungsklone vor dem Lesen verbliebener Vorschaumarker wieder anmelden. */
+        [SettingsUIHidden]
+        public string MusterObjektklone { get; set; } = string.Empty;
+
+        // Nur Diagnose auf dem Kurvenzweig; kein Schalter fuer den spaeteren Bau.
+        [SettingsUIHidden]
+        public bool Kurvendiagnose { get; set; } = true;
+
+        /**
+         * Strassenkurve folgen: zwei Punkte an derselben gekruemmten Strasse,
+         * und die Kante laeuft am Bordstein entlang. Bis 1.1.0 Standard AUS
+         * (18.10.), seit dem Release AN (Nutzer 20.10.: "Kurven-folgen
+         * standard an"); der Panelknopf schreibt hierher, der Zustand bleibt
+         * gespeichert und geht nie von selbst aus.
+         */
+        [SettingsUIHidden]
+        public bool StrassenkurveFolgen { get; set; } = true;
+
+        /**
+         * EINMALIG AN (1.1.0), wie die Sprache auf "Automatisch": im Entwurf
+         * war "aus" der Standard und steht deshalb bei jedem gespeichert, der
+         * den Mod schon hatte. Danach gilt jede Wahl wieder dauerhaft.
+         */
+        [SettingsUIHidden]
+        public bool StrassenkurveFolgenEingeschaltet { get; set; }
+
+        /**
+         * WIE ZONINGFLAECHEN GESETZT WERDEN (Nutzer 21.10.): "ziehen" oder
+         * "fest", dazu die zuletzt eingetragene feste Groesse und gemerkte
+         * Groessen ("2x2;4x3"). Bleibt ueber einen Neustart, bis der Spieler
+         * es aendert; die Obergrenze kommt aus ZonBreite/ZonTiefe.
+         */
+        [SettingsUIHidden]
+        public string ZoningPlatzierart { get; set; } = "ziehen";
+        [SettingsUIHidden]
+        public int ZoningFestBreite { get; set; } = 3;
+        [SettingsUIHidden]
+        public int ZoningFestTiefe { get; set; } = 2;
+        [SettingsUIHidden]
+        public string ZoningGroessenVorlagen { get; set; } = string.Empty;
+
         /**
          * Baustandard fuer neue Parkplaetze. 0 heisst kostenlos.
          *
@@ -407,6 +448,30 @@ namespace ParkingLotTool
         [SettingsUISection(ReiterAllgemein, GruppeWirtschaft)]
         [SettingsUIDisableByCondition(typeof(Setting), nameof(WirtschaftAus))]
         public int Parkgebuehr { get; set; } = 10;
+
+        /**
+         * WIE TEUER DER UNTERHALT IST - ALS ANTEIL AM VANILLA-NIVEAU.
+         *
+         * Gerechnet wird weiter je Stellplatz (48 je Bucht plus 438, geeicht
+         * an den Vanilla-Parkplaetzen); diese Wahl skaliert nur das Ergebnis.
+         * Wunsch eines Spielers (Ghost0993, 204 Buchten = 10.000 im Monat),
+         * vom Nutzer am 2026-10-07 so beschlossen: Stufen statt Formel,
+         * Standard 100 %. Wirkt sofort auf alle Parkplaetze, weil der
+         * Wirtschaftslauf den Wert in jedem Durchgang neu setzt.
+         */
+        [SettingsUISection(ReiterAllgemein, GruppeWirtschaft)]
+        [SettingsUIDisableByCondition(typeof(Setting), nameof(WirtschaftAus))]
+        public Unterhaltwahl Unterhalt { get; set; } = Unterhaltwahl.Voll;
+
+        /** Der Wert ist der Prozentsatz - siehe `Mod.UnterhaltFaktor`. */
+        public enum Unterhaltwahl
+        {
+            Voll = 100,
+            DreiViertel = 75,
+            Haelfte = 50,
+            Viertel = 25,
+            Aus = 0,
+        }
 
         /**
          * WIEVIELE PFLANZEN JE QUADRATMETER - RELATIV ZUR SICHTBARKEITSGRENZE.
@@ -432,16 +497,26 @@ namespace ParkingLotTool
             => System.Math.Min(3f, System.Math.Max(0.5f, VegetationsdichteFaktor));
 
         /**
-         * Sprache der Oberflaeche. Standard ENGLISCH - Wunsch des Nutzers am
-         * 2026-08-21: der Mod geht in den Workshop, dort ist Englisch die
-         * Sprache, die jeder lesen kann.
+         * Sprache der Oberflaeche. Standard AUTOMATISCH (Nutzer 2026-10-15):
+         * Spielsprache, wenn es eine Datei dafuer gibt, sonst Englisch. Bis
+         * dahin war Englisch der Standard (Wunsch vom 2026-08-21, als es nur
+         * Englisch und Deutsch gab); zwei deutsche YouTuber sahen den Mod
+         * deshalb auf Englisch, obwohl ihr Spiel deutsch lief.
          */
         public enum Sprachwahl
         {
             Automatic,
             English,
             Deutsch,
+            // Hinten angehaengt (2026-10-11), damit gespeicherte Werte gueltig bleiben.
+            Japanisch,
+            Chinesisch,
             Portugues,
+            Spanisch,
+            Franzoesisch,
+            Russisch,
+            Polnisch,
+            Koreanisch,
         }
 
         /**
@@ -475,19 +550,39 @@ namespace ParkingLotTool
         }
 
         [SettingsUISection(ReiterAllgemein, GruppeSprache)]
-        public Sprachwahl Sprache { get; set; } = Sprachwahl.English;
+        public Sprachwahl Sprache { get; set; } = Sprachwahl.Automatic;
 
         /**
-         * Die Sprachdatei, aus der angezeigt wird ("en-US", "de-DE", "pt-BR", ...).
+         * EINMALIGE UMSTELLUNG AUF AUTOMATISCH (Nutzer 2026-10-15).
+         *
+         * Mit dem Wechsel des Standards wird JEDE gespeicherte Sprachwahl
+         * einmal auf "Automatisch" gestellt - auch eine selbst gewaehlte, weil
+         * sich der alte Standard nicht von einer bewussten Wahl unterscheiden
+         * laesst. Danach gilt jede Wahl wieder dauerhaft. Der Nutzer: "Das
+         * wird zwar die wenigsten betreffen aber das Uebel muessen wir auf
+         * uns nehmen."
+         */
+        [SettingsUIHidden]
+        public bool SpracheAufAutomatischUmgestellt { get; set; }
+
+        /**
+         * Die Sprachdatei, aus der angezeigt wird ("en-US", "de-DE", ...).
          *
          * "Automatisch" folgt der Spielsprache, sofern es dafuer eine Datei
          * gibt - sonst Englisch. Die Spielsprache kommt als Kennung des
-         * Spiels ("zh-HANS", "pt-BR"), und genau so heissen die Dateien in `Lang/`.
+         * Spiels ("zh-HANS"), und genau so heissen die Dateien in `Lang/`.
          */
         internal string SprachId()
         {
             if (Sprache == Sprachwahl.Deutsch) return "de-DE";
+            if (Sprache == Sprachwahl.Japanisch) return "ja-JP";
+            if (Sprache == Sprachwahl.Chinesisch) return "zh-HANS";
             if (Sprache == Sprachwahl.Portugues) return "pt-BR";
+            if (Sprache == Sprachwahl.Spanisch) return "es-ES";
+            if (Sprache == Sprachwahl.Franzoesisch) return "fr-FR";
+            if (Sprache == Sprachwahl.Russisch) return "ru-RU";
+            if (Sprache == Sprachwahl.Polnisch) return "pl-PL";
+            if (Sprache == Sprachwahl.Koreanisch) return "ko-KR";
             if (Sprache == Sprachwahl.English) return Geometry.Sprachtexte.Rueckfall;
             try
             {
@@ -546,6 +641,24 @@ namespace ParkingLotTool
         /** "hochkant" oder "horizontal" - das, woran die Oberflaeche haengt. */
         internal string FensterstilKuerzel()
             => Fensterstil == Fensterstilwahl.Hochkant ? "hochkant" : "horizontal";
+
+        /**
+         * Farben des Panels (FRQ-34). Bunt gibt jeder Spalte ihre Farbe,
+         * Spielschema nimmt nur die Akzentfarbe des Oberflaechenstils von CS2.
+         * Gelb und Rot behalten ihre Bedeutung.
+         */
+        public enum Panelfarbenwahl
+        {
+            Bunt,
+            Spielschema,
+        }
+
+        [SettingsUISection(ReiterAllgemein, GruppeFenster)]
+        public Panelfarbenwahl Panelfarben { get; set; } = Panelfarbenwahl.Bunt;
+
+        /** "bunt" oder "spiel" - das, woran die Oberflaeche haengt. */
+        internal string PanelfarbenKuerzel()
+            => Panelfarben == Panelfarbenwahl.Spielschema ? "spiel" : "bunt";
 
         [SettingsUIButton]
         [SettingsUISection(ReiterAllgemein, GruppeFenster)]
@@ -617,6 +730,19 @@ namespace ParkingLotTool
                     return;
                 }
 
+                // Wie Panel, Bearbeiten und Reparieren: nicht mitten in
+                // Sync, Reparatur, Neubau oder eine offene Bearbeitung.
+                if (reinigung.Blockiert())
+                {
+                    welt.GetExistingSystemManaged<ParkingLotSyncSystem>()
+                        ?.SperrtWegenArbeit("Deinstallation");
+                    Mod.log.Info("PLT-Stadtreinigung: gesperrt - Sync, "
+                        + "Reparatur, Neubau oder eine offene Bearbeitung "
+                        + "laeuft noch. Der Knopf sagt Bescheid.");
+                    reinigung.Warte();
+                    return;
+                }
+
                 reinigung.Bestand(out var abraeumbar, out var ohneTraeger,
                     out var teile);
                 if (abraeumbar == 0)
@@ -670,7 +796,7 @@ namespace ParkingLotTool
             set
             {
                 SetDefaults();
-                Sprache = Sprachwahl.English;
+                Sprache = Sprachwahl.Automatic;
                 Fangauswahl = -1;
                 FangauswahlGesetzt = false;
                 ApplyAndSave();
@@ -758,7 +884,9 @@ namespace ParkingLotTool
             // zuruecksetzen" soll den Entwickler-Reiter sicher ausschalten.
             EntwicklerDebug = false;
             Wirtschaft = true;
+            Panelfarben = Panelfarbenwahl.Bunt;
             Parkgebuehr = 10;
+            Unterhalt = Unterhaltwahl.Voll;
             ZoningMaxBreiteText = ParkingGeometry.ZoningMaxStandard
                 .ToString(CultureInfo.InvariantCulture);
             ZoningMaxTiefeText = ParkingGeometry.ZoningMaxStandard
@@ -815,6 +943,9 @@ namespace ParkingLotTool
                 case Tools.ParkingLotStadtreinigungSystem
                         .Knopfzustand.Nichts:
                     return S("settings.Entfernen.knopf.nichts");
+                case Tools.ParkingLotStadtreinigungSystem
+                        .Knopfzustand.Wartet:
+                    return S("settings.Entfernen.knopf.wartet");
                 default:
                     return S("settings.Entfernen.knopf.bereit");
             }
@@ -926,6 +1057,22 @@ namespace ParkingLotTool
                         Setting.Fensterstilwahl.Hochkant),
                     S("settings.enum.Fensterstilwahl.Hochkant")},
                 {
+                    "Options.OPTION[" + seite + "." + nameof(Setting) + "."
+                        + nameof(Setting.Panelfarben) + "]",
+                    S("settings.Panelfarben.label")},
+                {
+                    "Options.OPTION_DESCRIPTION[" + seite + "." + nameof(Setting)
+                        + "." + nameof(Setting.Panelfarben) + "]",
+                    S("settings.Panelfarben.desc")},
+                {
+                    _setting.GetEnumValueLocaleID(
+                        Setting.Panelfarbenwahl.Bunt),
+                    S("settings.enum.Panelfarbenwahl.Bunt")},
+                {
+                    _setting.GetEnumValueLocaleID(
+                        Setting.Panelfarbenwahl.Spielschema),
+                    S("settings.enum.Panelfarbenwahl.Spielschema")},
+                {
                     "Options.GROUP[" + seite + "." + Setting.GruppeZufahrt + "]",
                     S("settings.group.Zufahrt")},
                 {
@@ -1014,6 +1161,19 @@ namespace ParkingLotTool
                 {
                     "Options.OPTION_DESCRIPTION[" + pfadGebuehr + "]",
                     S("settings.Gebuehr.desc")},
+                {
+                    "Options.OPTION[" + seite + "." + nameof(Setting) + "."
+                        + nameof(Setting.Unterhalt) + "]",
+                    S("settings.Unterhalt.label")},
+                {
+                    "Options.OPTION_DESCRIPTION[" + seite + "." + nameof(Setting) + "."
+                        + nameof(Setting.Unterhalt) + "]",
+                    S("settings.Unterhalt.desc")},
+                { _setting.GetEnumValueLocaleID(Setting.Unterhaltwahl.Voll), S("settings.enum.Unterhaltwahl.Voll") },
+                { _setting.GetEnumValueLocaleID(Setting.Unterhaltwahl.DreiViertel), S("settings.enum.Unterhaltwahl.DreiViertel") },
+                { _setting.GetEnumValueLocaleID(Setting.Unterhaltwahl.Haelfte), S("settings.enum.Unterhaltwahl.Haelfte") },
+                { _setting.GetEnumValueLocaleID(Setting.Unterhaltwahl.Viertel), S("settings.enum.Unterhaltwahl.Viertel") },
+                { _setting.GetEnumValueLocaleID(Setting.Unterhaltwahl.Aus), S("settings.enum.Unterhaltwahl.Aus") },
                 /**
                  * DEN SCHLUESSEL BAUT DAS SPIEL SELBST.
                  *
@@ -1033,8 +1193,29 @@ namespace ParkingLotTool
                     _setting.GetEnumValueLocaleID(Setting.Sprachwahl.Deutsch),
                     S("settings.enum.Sprachwahl.Deutsch")},
                 {
+                    _setting.GetEnumValueLocaleID(Setting.Sprachwahl.Japanisch),
+                    S("settings.enum.Sprachwahl.Japanisch")},
+                {
+                    _setting.GetEnumValueLocaleID(Setting.Sprachwahl.Chinesisch),
+                    S("settings.enum.Sprachwahl.Chinesisch")},
+                {
                     _setting.GetEnumValueLocaleID(Setting.Sprachwahl.Portugues),
                     S("settings.enum.Sprachwahl.Portugues")},
+                {
+                    _setting.GetEnumValueLocaleID(Setting.Sprachwahl.Spanisch),
+                    S("settings.enum.Sprachwahl.Spanisch")},
+                {
+                    _setting.GetEnumValueLocaleID(Setting.Sprachwahl.Franzoesisch),
+                    S("settings.enum.Sprachwahl.Franzoesisch")},
+                {
+                    _setting.GetEnumValueLocaleID(Setting.Sprachwahl.Russisch),
+                    S("settings.enum.Sprachwahl.Russisch")},
+                {
+                    _setting.GetEnumValueLocaleID(Setting.Sprachwahl.Polnisch),
+                    S("settings.enum.Sprachwahl.Polnisch")},
+                {
+                    _setting.GetEnumValueLocaleID(Setting.Sprachwahl.Koreanisch),
+                    S("settings.enum.Sprachwahl.Koreanisch")},
                 {
                     "Options.GROUP[" + seite + "." + Setting.GruppeTasten + "]",
                     S("settings.group.Tasten")},

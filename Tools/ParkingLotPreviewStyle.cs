@@ -6,6 +6,16 @@ namespace ParkingLotTool.Tools
     // Meter im Weltraum, keine Pixel. Siehe PREVIEW-DESIGN.md fuer Abnahme.
     internal static class ParkingLotPreviewStyle
     {
+        internal static readonly Color KurvenJa = new Color(.15f, .9f, .25f, 1f);
+        // Nicht rot: rot liest sich als "Stop" (Nutzer 27.10.). Gleiches Hell
+        // wie PointColor - als Wert, weil PointColor weiter unten erst
+        // initialisiert wird.
+        internal static readonly Color KurvenNein = new Color(0.88f, 0.94f, 0.98f, 0.8f);
+        internal const float KurvenPunktDurchmesser = .55f;
+        // Eigener Klonschluessel, eine Stufe ueber der bewaehrten Vorflaeche (-90).
+        internal const int MusterPrioritaet = Geometry.Flaechenklonname.Vorflaeche + 1;
+        internal const int MusterBodenPrioritaet = Geometry.Flaechenklonname.Zoning + 1;
+        internal static bool IstMusterPrioritaet(int p) => p == MusterPrioritaet || p == MusterBodenPrioritaet;
         internal static readonly Color VegetationColor = new Color(.49f,.83f,.33f,.75f);
         /**
          * Laternen wie im Design "PLT Laternenplanung": warmes Gelb fuer die
@@ -66,6 +76,8 @@ namespace ParkingLotTool.Tools
         internal const float HandleOutlineWidth = 0.24f;
         internal const float EdgeArrowGap = 2.4f;
         internal const float EdgeArrowReach = 7f;
+        internal const float MusterPfeilspitze = 1.5f;
+        internal const float MusterPfeilbreite = 1f;
         internal const float ChargerDiameter = 1.8f;
         internal const float MarkerDiameter = 4.8f;
         internal const float EntranceHandleDiameter = PointDiameter;
@@ -113,6 +125,9 @@ namespace ParkingLotTool.Tools
         internal static readonly Color PreviewColor = Alpha(Accent, 0.55f);
         internal static readonly Color PointColor = new Color(0.88f, 0.94f, 0.98f, 0.8f);
         internal static readonly Color ActivePointColor = Accent;
+        // Griff der echten Vorschau: weiss war auf Belag und Gras kaum zu sehen (Nutzer 20.10.).
+        internal static readonly Color MustergriffColor = new Color(1f, 0.55f, 0.1f, 0.95f);
+        internal static readonly Color MustergriffAktivColor = new Color(1f, 0.72f, 0.3f, 1f);
         internal static readonly Color ClosePointColor = Positive;
         internal static readonly Color ExtrudeColor = Accent;
         internal static readonly Color ShiftColor = Accent;
@@ -210,5 +225,8 @@ namespace ParkingLotTool.Tools
         internal static readonly Color ZoneGridSnapColor = new Color(0.40f, 0.83f, 0.80f, 0.92f);
         // Bauland ist eine Kategorie, kein Warnzustand: ruhiges Blauviolett.
         internal static readonly Color ZoningColor = new Color(0.62f, 0.69f, 0.91f, 0.8f);
+        // Kacheln, die CS2 nach dem Bauen verwirft: Gelb wie $hinweis im Panel
+        // ("hier passiert noch etwas"), nicht Rot - Rot heisst Loeschen/Stopp.
+        internal static readonly Color ZoningVerlorenColor = new Color(0.949f, 0.788f, 0.298f, 0.9f);
     }
 }

@@ -41,11 +41,8 @@ namespace ParkingLotTool.Tools
      * WAS NICHT HINEINGEHOERT: der Spielstand. Er ist gross, er gehoert dem
      * Nutzer, und bisher hat ihn kein einziger Befund gebraucht.
      */
-    internal static class ParkingLotMeldepaket
+    internal static partial class ParkingLotMeldepaket
     {
-        /** Soviel vom Ende des Modlogs kommt mit. */
-        private const int LogzeilenAmEnde = 2000;
-
         /** Die Kennung des Pakets, das gerade geschnuert wird. */
         private static string _kennung = string.Empty;
 
@@ -104,10 +101,11 @@ namespace ParkingLotTool.Tools
          * sind dort das Wichtigste. Deshalb darf dieser Anlass auch dann ein
          * Paket abliefern, wenn kein einziger Abzug herumliegt.
          */
-        internal enum Anlass { Bau, Vorschau, Absturz, Leistung }
+        internal enum Anlass { Bau, Vorschau, Absturz, Leistung, Sync }
 
         internal static string Schnuere(Anlass anlass, out string grund,
-            IReadOnlyList<string> frischeAbzuege = null)
+            IReadOnlyList<string> frischeAbzuege = null,
+            string zusatzName = null, string zusatzText = null)
         {
             var nurVorschau = anlass == Anlass.Vorschau;
             grund = null;
@@ -138,7 +136,8 @@ namespace ParkingLotTool.Tools
                     foreach (var pfad in frischeAbzuege)
                         if (File.Exists(pfad)) teile.Add(new FileInfo(pfad));
                 }
-                else if (anlass != Anlass.Leistung)
+                // Der Sync-Bericht beschreibt den Sync, keinen einzelnen Bau.
+                else if (anlass != Anlass.Leistung && anlass != Anlass.Sync)
                 {
                     if (!nurVorschau) Juengste(ordner, "debug", teile);
                     Juengste(ordner, "prebuild", teile);
@@ -146,7 +145,7 @@ namespace ParkingLotTool.Tools
                 }
 
                 if (teile.Count == 0 && anlass != Anlass.Absturz
-                    && anlass != Anlass.Leistung)
+                    && anlass != Anlass.Leistung && anlass != Anlass.Sync)
                 {
                     grund = nurVorschau
                         ? ParkingLotTexte.T("meldepaket.thereIsNoPreviewToReport")
@@ -189,7 +188,8 @@ namespace ParkingLotTool.Tools
                  */
                 var sparte = anlass == Anlass.Absturz ? "Crash"
                     : anlass == Anlass.Leistung ? "Performance"
-                    : anlass == Anlass.Vorschau ? "Preview" : "Build";
+                    : anlass == Anlass.Vorschau ? "Preview"
+                    : anlass == Anlass.Sync ? "Sync" : "Build";
                 var unterordner = Path.Combine(
                     Path.Combine(ordner, Wurzelname), sparte);
                 Directory.CreateDirectory(unterordner);
@@ -206,6 +206,8 @@ namespace ParkingLotTool.Tools
                         Lege(archiv, datei.FullName, datei.Name);
 
                     LegeText(archiv, "environment.txt", Umgebung());
+                    if (zusatzName != null && zusatzText != null)
+                        LegeText(archiv, zusatzName, zusatzText);
 
                     /*
                      * Die gesammelten Messzeilen. Sie stehen zwar auch im
@@ -228,8 +230,15 @@ namespace ParkingLotTool.Tools
                             "steps.log");
 
                     var log = Path.Combine(ordner, "ParkingLotTool.Mod.log");
+                    /*
+                     * BEIM SYNC NUR DIE ZEILEN, DIE ZUM SYNC GEHOEREN
+                     * (Nutzer: Berichte klein halten). Das ganze Logende war
+                     * in Issue #16 3,4 MB; gebraucht wurden davon die Zeilen
+                     * von Sync, Hintergrund und Laden sowie jede Warnung.
+                     */
                     if (File.Exists(log))
-                        LegeText(archiv, "modlog-tail.txt", Logende(log));
+                        LegeText(archiv, anlass == Anlass.Sync ? "modlog-sync.txt" : "modlog-tail.txt",
+                            anlass == Anlass.Sync ? Syncauszug(log) : Logende(log), logauszug: true);
 
                     /*
                      * BEIM ABSTURZ KOMMEN DIE LOGS DES VORIGEN LAUFS DAZU.
@@ -260,7 +269,7 @@ namespace ParkingLotTool.Tools
                             // uns heraus, was gebraucht wird. Siehe Auszug.
                             if (name.StartsWith("Player",
                                     StringComparison.OrdinalIgnoreCase))
-                                LegeText(archiv, name, Auszug(pfad));
+                                LegeText(archiv, name, Auszug(pfad), logauszug: true);
                             else
                                 Lege(archiv, pfad, name);
                         }
@@ -315,16 +324,11 @@ namespace ParkingLotTool.Tools
         {
             // Text statt Bytes, weil zwischen Lesen und Schreiben die
             // persoenlichen Angaben herausfallen. Siehe Anonymisiere.
-            LegeText(archiv, name, Anonymisiere(LiesBegrenzt(pfad)));
-        }
-
-        private static void LegeText(ZipArchive archiv, string name,
-            string inhalt)
-        {
-            var eintrag = archiv.CreateEntry(name, System.IO.Compression.CompressionLevel.Optimal);
-            using var hinein = new StreamWriter(eintrag.Open(),
-                new UTF8Encoding(false));
-            hinein.Write(Anonymisiere(inhalt));
+            var logauszug = string.Equals(Path.GetExtension(pfad), ".log", StringComparison.OrdinalIgnoreCase);
+            var text = logauszug
+                ? ParkingLotLogauszug.Lesen(pfad, LogzeilenAmEnde, "Logauszug: " + Path.GetFileName(pfad))
+                : LiesBegrenzt(pfad);
+            LegeText(archiv, name, text, logauszug);
         }
 
         /** Liest eine Datei, bei Ueberlaenge nur deren Ende. */
@@ -341,197 +345,6 @@ namespace ParkingLotTool.Tools
             }
             using var leser = new StreamReader(quelle);
             return leser.ReadToEnd();
-        }
-
-        /**
-         * HOLT AUS `Player.log`, WAS GEBRAUCHT WIRD - UND SONST NICHTS.
-         *
-         * Der Nutzer am 2026-09-15, nachdem der erste Anlauf die ganze Datei
-         * eingepackt und hinterher gewischt hatte: *"Ehm ernsthaft warum wird
-         * das ueberhaupt abgegriffen? Du behebst wieder Symptome anstatt die
-         * Wurzel."*
-         *
-         * Er hat recht. Die Datei gehoert dem Spiel, sie ist voller Pfade,
-         * Kennungen und Ladegeraeusch - und gebraucht wird daraus dreierlei:
-         *
-         *   - der Kopf: Spielversion, Betriebssystem, CPU, Grafikkarte,
-         *     Speicher. Fuer "laeuft das nur bei ihm so?"
-         *   - der Absturzblock samt Stacktrace. Bei dieser Absturzsorte gibt
-         *     CS2 KEINEN managed Stacktrace aus, deshalb ist die native
-         *     Meldung das Einzige, was es gibt.
-         *   - die Zeilen unmittelbar DAVOR. Genau die haben am 2026-09-14 den
-         *     Absturz erklaert ("UpdateFrame added to unsupported type").
-         *
-         * Eine Modliste steht hier uebrigens NICHT drin - nachgesehen. Die
-         * holen wir beim Spiel selbst, siehe Umgebung.
-         *
-         * Was nicht auf die Liste passt, kommt gar nicht erst ins Paket. Das
-         * ist der Unterschied zum Wischen: was nie eingesammelt wird, kann
-         * auch nicht durchrutschen.
-         */
-        private const int ZeilenVorDemAbsturz = 200;
-
-        private static string Auszug(string pfad)
-        {
-            string[] zeilen;
-            try { zeilen = File.ReadAllLines(pfad); }
-            catch (Exception ausnahme)
-            {
-                return "Diese Datei war nicht lesbar: " + ausnahme.Message;
-            }
-
-            var kopfmerkmale = new[]
-            {
-                "Initialize engine version", "Game version:", "Type:", "OS:",
-                "System memory:", "Graphics device:", "Graphics memory:",
-                "CPU:", "Core count:", "Screen resolution:",
-                "Rendering Threading Mode:", "Modding runtime:",
-                "Scripting runtime:", "Shader level:",
-            };
-
-            var text = new StringBuilder();
-            text.AppendLine("Extract from " + Path.GetFileName(pfad)
-                + " - system details and the crash only.");
-            text.AppendLine("Paths, identifiers and the loading log are left "
-                + "out; they are not needed to track this down.");
-            text.AppendLine(new string('-', 70));
-
-            foreach (var zeile in zeilen)
-                foreach (var merkmal in kopfmerkmale)
-                    if (zeile.StartsWith(merkmal, StringComparison.Ordinal))
-                    { text.AppendLine(zeile); break; }
-
-            var absturz = -1;
-            for (var i = 0; i < zeilen.Length; i++)
-                if (zeilen[i].Contains("Native Crash Reporting")
-                    || zeilen[i].Contains("Crash!!!")
-                    || (zeilen[i].Contains("* Assertion at ")
-                        && zeilen[i].Contains("reflection_bind_generic_method_parameters")))
-                { absturz = i; break; }
-
-            text.AppendLine();
-            if (absturz < 0)
-            {
-                text.AppendLine("NO crash block in this file. Last lines "
-                    + "follow:");
-                text.AppendLine(new string('-', 70));
-                for (var i = Math.Max(0, zeilen.Length - ZeilenVorDemAbsturz);
-                     i < zeilen.Length; i++)
-                    text.AppendLine(zeilen[i]);
-                return text.ToString();
-            }
-
-            text.AppendLine("Crash from line " + (absturz + 1) + "; "
-                + ZeilenVorDemAbsturz + " lines of run-up before it:");
-            text.AppendLine(new string('-', 70));
-            for (var i = Math.Max(0, absturz - ZeilenVorDemAbsturz);
-                 i < zeilen.Length; i++)
-                text.AppendLine(zeilen[i]);
-            return text.ToString();
-        }
-
-        /**
-         * NIMMT DIE PERSOENLICHEN ANGABEN AUS DEM PAKET.
-         *
-         * Ansage des Nutzers am 2026-09-15, nachdem der Hinweistext im Issue
-         * sie noch aufgezaehlt hatte: *"Windows User name geht gar nicht
-         * finde ich. Sehr persoenlich. Besonders weil meiner Meinung nach
-         * brauchen wir die Infos nicht!"*
-         *
-         * Er hat recht, und das ist nachgemessen und nicht geschaetzt: an
-         * der Absturzsuche vom 2026-09-14 waren das Modlog, die Schrittspur,
-         * der Absturzblock aus `Player.log`, die Modliste und die
-         * Spielversion beteiligt. Benutzername und Steam-ID kein einziges
-         * Mal. Sie tragen nichts bei und gehoeren damit nicht in ein Paket,
-         * das oeffentlich in einem GitHub-Issue landet.
-         *
-         * GESCHRIEBEN HAT SIE NICHT DIESE MOD, sondern CS2 beziehungsweise
-         * Unity:
-         *
-         *     Logs at C:/Users/<nutzer>/AppData/LocalLow/...
-         *     SteamInternal_SetMinidumpSteamID: Caching Steam ID: 7656119...
-         *
-         * ES REICHT NICHT, NUR `Player.log` ANZUFASSEN. Der Benutzername
-         * steckt auch in UNSEREN Dateien: das Startlog schreibt DLL- und
-         * Asset-Pfad, und der Bauzettel fuehrt einen ganzen Abschnitt
-         * `Framework` mit `OutputPath`, `LatestPath`, `DllPath`. Deshalb
-         * laeuft JEDE Datei des Archivs hier durch - auch die, die wir
-         * selbst erzeugen.
-         *
-         * WAS BLEIBT: die Namen der Spielstaende. Ein Stadtname ist keine
-         * persoenliche Angabe, und er sagt gelegentlich etwas aus - etwa,
-         * dass jemand auf einer Mod-Karte gebaut hat.
-         *
-         * Die Ersetzung ist bewusst stumpf und damit verlaesslich: der
-         * Benutzername ist eine bekannte Zeichenkette, keine Vermutung.
-         */
-        internal static string Anonymisiere(string text)
-        {
-            if (string.IsNullOrEmpty(text)) return text;
-
-            /*
-             * Steam64-Kennungen beginnen alle mit 7656119 und sind 17
-             * Stellen lang. Eng genug, dass keine Messzahl aus unseren
-             * eigenen Logs versehentlich getroffen wird.
-             */
-            text = System.Text.RegularExpressions.Regex.Replace(
-                text, @"\b7656119\d{10}\b", "<steamid>");
-
-            /*
-             * Ein sehr kurzer Benutzername koennte als Silbe mitten in
-             * fremden Woertern stehen. Ab drei Zeichen ist das Risiko klein
-             * und der Gewinn gross; darunter wird lieber nichts ersetzt als
-             * das halbe Log zerschossen.
-             */
-            var nutzer = Environment.UserName;
-            if (!string.IsNullOrEmpty(nutzer) && nutzer.Length >= 3)
-                text = text.Replace(nutzer, "<nutzer>");
-
-            return text;
-        }
-
-        /**
-         * Der Schluss des Modlogs.
-         *
-         * `FileShare.ReadWrite`, weil CS2 dieselbe Datei offen haelt -
-         * ohne das schlaegt das Oeffnen fehl, und zwar genau dann, wenn man
-         * die Datei braucht.
-         */
-        private static string Logende(string pfad)
-        {
-            using var strom = new FileStream(pfad, FileMode.Open,
-                FileAccess.Read, FileShare.ReadWrite);
-            using var leser = new StreamReader(strom);
-
-            /*
-             * EIGENER RING STATT `Queue<T>`.
-             *
-             * Seit dem Verweis auf `System.IO.Compression` liegt `Queue<T>`
-             * in ZWEI Assemblies, und der Uebersetzer weigert sich zu Recht.
-             * Ein Feld mit Schreibzeiger ist hier ohnehin genauer: es steht
-             * sofort da, dass nur die letzten Zeilen gehalten werden.
-             */
-            var ring = new string[LogzeilenAmEnde];
-            var naechste = 0;
-            var gesamt = 0;
-            string zeile;
-            while ((zeile = leser.ReadLine()) != null)
-            {
-                ring[naechste] = zeile;
-                naechste = (naechste + 1) % LogzeilenAmEnde;
-                gesamt++;
-            }
-
-            var gehalten = Math.Min(gesamt, LogzeilenAmEnde);
-            var zeilen = new string[gehalten];
-            var anfang = gesamt <= LogzeilenAmEnde ? 0 : naechste;
-            for (var i = 0; i < gehalten; i++)
-                zeilen[i] = ring[(anfang + i) % LogzeilenAmEnde];
-
-            var kopf = $"Die letzten {gehalten} von {gesamt} Zeilen aus "
-                + "ParkingLotTool.Mod.log." + Environment.NewLine
-                + new string('-', 70) + Environment.NewLine;
-            return kopf + string.Join(Environment.NewLine, zeilen);
         }
 
         private static string Umgebung()

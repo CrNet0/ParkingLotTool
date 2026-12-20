@@ -43,10 +43,12 @@ namespace ParkingLotTool.Tools
             internal Entity Lot;
             internal Entity Carrier;
             internal bool Ready;
+            internal int Portionen;
         }
 
         private ModificationBarrier2 _barrier;
         private EntityQuery _deletedLotQuery;
+        private EntityQuery _abrissabsichten;
         private EntityQuery _partQuery;
         private EntityQuery _besitzQuery;
         // Der Besitzkinder-Befund einmal je Sitzung, nicht je Durchgang.
@@ -58,7 +60,8 @@ namespace ParkingLotTool.Tools
          * so ist, wartet die Nacharbeit nach dem Bau
          * (`ParkingLotToolSystem.PflegeNacharbeit`).
          */
-        internal bool AbrissLaeuft => _pending.Count > 0 || _nachlauf > 0;
+        internal bool AbrissLaeuft => _pending.Count > 0 || _nachlauf > 0
+            || !_abrissabsichten.IsEmptyIgnoreFilter;
 
         /**
          * Der alte Traeger faellt erst an der Barrier NACH dem Durchgang, der
@@ -67,6 +70,7 @@ namespace ParkingLotTool.Tools
          */
         private int _nachlauf;
         private readonly HashSet<Entity> _knownLots = new HashSet<Entity>();
+        private readonly HashSet<Entity> _knownCarriers = new HashSet<Entity>();
 
         /*
          * PROBELAUF 2026-09-10 18:53: EINS JE DURCHGANG.
@@ -104,6 +108,16 @@ namespace ParkingLotTool.Tools
                 None = new[] { ComponentType.ReadOnly<Temp>() },
             });
 
+            _abrissabsichten = GetEntityQuery(new EntityQueryDesc
+            {
+                All = new[] { ComponentType.ReadOnly<ParkingLotAbrissabsicht>() },
+                None = new[]
+                {
+                    ComponentType.ReadOnly<Deleted>(),
+                    ComponentType.ReadOnly<Temp>(),
+                },
+            });
+
             // Alles, was einen Besitzer hat - daraus filtert
             // `MarkBesitzkinder` die Kinder des gerade abgerissenen Lots.
             _besitzQuery = GetEntityQuery(new EntityQueryDesc
@@ -131,9 +145,40 @@ namespace ParkingLotTool.Tools
                 ParkingLotMessung.Sys.Aufraeumen);
             if (_nachlauf > 0) _nachlauf--;
             CollectDeletedLots();
+            CollectAbrissabsichten();
             ProcessOnePass();
             World.GetExistingSystemManaged<ParkingLotVersorgungsdiagnoseSystem>()
                 ?.Phasenmarke($"Aufraeumer-fertig pending={_pending.Count}");
+        }
+
+        /** Nach dem Laden, erst nach RestoreCarrierSubNetsAfterLoad aufrufen. */
+        internal void NimmAbrissNachLadenWiederAuf()
+        {
+            _pending.Clear();
+            _knownLots.Clear();
+            _knownCarriers.Clear();
+            _nachlauf = 0;
+            _besitzGemeldet = false;
+            var anzahl = CollectAbrissabsichten();
+            Mod.log.Info($"PLT-Aufraeumer: Laden: {anzahl} Abrissabsicht(en) "
+                + "wiederaufgenommen.");
+        }
+
+        private int CollectAbrissabsichten()
+        {
+            var anzahl = 0;
+            using var traeger = _abrissabsichten.ToEntityArray(Allocator.Temp);
+            for (var i = 0; i < traeger.Length; i++)
+            {
+                var carrier = traeger[i];
+                if (!_knownCarriers.Add(carrier)) continue;
+                // Die alte Lot-Flaeche darf nach Laden fehlen.
+                _pending.Add(new CleanupWork { Carrier = carrier });
+                anzahl++;
+                Mod.log.Info($"PLT-Aufraeumer: Abrissabsicht an Traeger "
+                    + $"{carrier.Index} aufgenommen; {_pending.Count} offen.");
+            }
+            return anzahl;
         }
 
         private void CollectDeletedLots()
@@ -148,6 +193,26 @@ namespace ParkingLotTool.Tools
 
                 var carrier = EntityManager
                     .GetComponentData<ParkingLotCarrierReference>(lot).Carrier;
+                /*
+                 * DIE BESITZERKETTE DARF NICHT INS LEERE ZEIGEN (Absturz 12.10.2026).
+                 *
+                 * Baum/Aufkleber -> Traeger -> Lot. Vanilla zerstoert die Lot-Flaeche
+                 * noch in diesem Bild; Traeger und Teile leben aber ueber unsere
+                 * 32er-Portionen viele Bilder weiter. Die Bulldozer-Vorschau prueft
+                 * Ueberlappungen, laeuft dabei die Owner-Kette bis zum letzten
+                 * erreichbaren Entity hoch - die tote Lot-Flaeche - und liest dort
+                 * PrefabRef ungeprueft (Game.Objects.ValidationHelpers, Zeile 85-101
+                 * und 155): Null-Zugriff in ValidationJob, gemessen bei 834 Teilen,
+                 * davon 380 Baeume (ueberschreibbare Geometrie, genau dieser Zweig).
+                 *
+                 * Darum loest der Traeger seinen Owner auf das Lot sofort, im selben
+                 * Bild und noch vor dessen Zerstoerung. Die Teile bleiben an ihrem
+                 * LEBENDEN Traeger, bis ihre Portion dran ist.
+                 */
+                ParkingLotAbriss.Sichern(EntityManager, lot,
+                    _barrier.CreateCommandBuffer());
+                if (carrier != Entity.Null && !_knownCarriers.Add(carrier))
+                    continue;
                 _pending.Add(new CleanupWork { Lot = lot, Carrier = carrier });
                 Mod.log.Info($"PLT-Aufraeumer: Parkplatz {lot.Index} wirklich "
                     + "weggebaggert; relationsbasiertes Aufraeumen beginnt "
@@ -170,7 +235,7 @@ namespace ParkingLotTool.Tools
             }
             var buffer = _barrier.CreateCommandBuffer();
             var (marked, remaining, pflanzen, pflanzenUebrig) =
-                MarkRelatedParts(buffer, work.Lot);
+                MarkRelatedParts(buffer, work.Lot, work.Carrier);
             var besitz = MarkBesitzkinder(buffer, work.Lot, work.Carrier);
             /*
              * DIE LEITUNGEN WERDEN HIER NICHT MEHR ANGEFASST.
@@ -234,10 +299,16 @@ namespace ParkingLotTool.Tools
                  * hier ueberhaupt ankommen, stand nirgends. Eine Zahl, die
                  * stumm 0 ist, sieht aus wie "nichts zu tun".
                  */
-                Mod.log.Info($"PLT-Aufraeumer: {marked} relationierte Teile "
-                    + $"vorgemerkt ({pflanzen} davon Pflanzen), {remaining} "
-                    + $"bleiben uebrig ({pflanzenUebrig} davon Pflanzen); "
-                    + $"Grenze {PartsPerPass} je Durchgang.");
+                // Erste Portion, jede zehnte und die letzte - dazwischen
+                // sagt die Zahl nichts Neues (vorher 348 Zeilen bei einer
+                // Deinstallation, 29.10.2026). Die Schrittmarke darunter
+                // bleibt je Portion.
+                work.Portionen++;
+                if (work.Portionen == 1 || work.Portionen % 10 == 0 || remaining == 0)
+                    Mod.log.Info($"PLT-Aufraeumer: Portion {work.Portionen}: {marked} relationierte Teile "
+                        + $"vorgemerkt ({pflanzen} davon Pflanzen), {remaining} "
+                        + $"bleiben uebrig ({pflanzenUebrig} davon Pflanzen); "
+                        + $"Grenze {PartsPerPass} je Durchgang.");
                 ParkingLotSchrittmarke.Setze(
                     $"Abriss: {marked} Teile vorgemerkt, {remaining} uebrig");
 /*
@@ -275,6 +346,7 @@ namespace ParkingLotTool.Tools
 
             _pending.RemoveAt(0);
             _knownLots.Remove(work.Lot);
+            _knownCarriers.Remove(work.Carrier);
             _nachlauf = 3;
             Mod.log.Info("PLT-Aufraeumer: relationsbasierter Abriss vollstaendig; "
                 + (carrierRemoved ? "technischer Traeger entfernt."
@@ -331,7 +403,8 @@ namespace ParkingLotTool.Tools
                 if (kind == lot || kind == carrier) continue;
                 var besitzer = EntityManager
                     .GetComponentData<Owner>(kind).m_Owner;
-                if (besitzer != lot && besitzer != carrier) continue;
+                if ((lot == Entity.Null || besitzer != lot)
+                    && (carrier == Entity.Null || besitzer != carrier)) continue;
                 if (EntityManager.HasComponent<Temp>(kind)) continue;
 
                 /*
@@ -408,7 +481,7 @@ namespace ParkingLotTool.Tools
         }
 
         private (int Marked, int Remaining, int Pflanzen, int PflanzenUebrig)
-            MarkRelatedParts(EntityCommandBuffer buffer, Entity lot)
+            MarkRelatedParts(EntityCommandBuffer buffer, Entity lot, Entity carrier)
         {
             using var parts = _partQuery.ToEntityArray(Allocator.TempJob);
             var marked = 0;
@@ -421,7 +494,12 @@ namespace ParkingLotTool.Tools
                 var part = parts[i];
                 var relation = EntityManager
                     .GetComponentData<ParkingLotPartRelation>(part);
-                if (relation.Lot != lot) continue;
+                if (lot != Entity.Null)
+                {
+                    if (relation.Lot != lot) continue;
+                }
+                else if (carrier == Entity.Null || relation.Carrier != carrier)
+                    continue;
 
                 if (EntityManager.HasComponent<Temp>(part)
                     || marked >= PartsPerPass)

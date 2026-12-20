@@ -17,6 +17,7 @@ Library/ilpp.pid
 
 # Erzeugte Messbilder und Messdateien - jederzeit neu zu bauen.
 Tests/GeometryParity/fehlerbilder.html
+Tests/UiLayout/out/
 Tests/GeometryParity/flaechen-naehte.jsonl
 qualitaet-*.log
 artifacts/
@@ -42,6 +43,8 @@ artifacts/
 /*.md
 !/README.md
 !/CHANGELOG.md
+# Codex-Abschlussberichte (17.10. aus dem Wurzelverzeichnis verschoben).
+/Berichte/
 
 # ---------------------------------------------------------------------------
 # DIE FERTIG GESCHNUERTEN DESIGN-LEINWAENDE BLEIBEN DRAUSSEN.

@@ -39,6 +39,13 @@ namespace ParkingLotTool.Tools
         private float2[] _lastPreviewSite;
         private float3[] _lastPreviewWorldSite;
         private LayoutSettings _lastPreviewSettings;
+        /**
+         * Einstellungen des zuletzt GESCHEITERTEN Laufs (20.10.): der Bericht
+         * zu einer gescheiterten Vorschau hatte sonst das neue Polygon, aber
+         * Einstellungen und Kurvenlaeufe des letzten gelungenen Stands.
+         */
+        private LayoutSettings _gescheitertSettings;
+        private int _gescheitertRevision = -1;
         private ParkingLayout _lastPreviewLayout;
         private int _lastPreviewRevision = -1;
         private DateTime _lastPreviewStartedUtc;
@@ -63,6 +70,7 @@ namespace ParkingLotTool.Tools
                 },
                 None = new[]
                 {
+                    ComponentType.ReadOnly<ParkingLotMusterflaeche>(),
                     ComponentType.ReadOnly<Game.Tools.Temp>(),
                     ComponentType.ReadOnly<Deleted>(),
                 },
@@ -345,6 +353,13 @@ namespace ParkingLotTool.Tools
                 var document = BuildDebugDocument(now, outputPath, latestPath,
                     inputSite, inputWorld, inputSettings, inputSource,
                     world, waitTimedOut);
+                try { document.Wegvergleich = VergleicheWege(_vergleichLot, inputSite); }
+                catch (Exception fehler)
+                {
+                    _wegvergleichText = null;
+                    Mod.log.Warn("PLT-Wegvergleich fehlgeschlagen: " + fehler.Message);
+                }
+                _vergleichLot = Entity.Null;
                 var json = SerializeDebugDocument(document);
                 File.WriteAllText(outputPath, json, new System.Text.UTF8Encoding(false));
                 File.Copy(outputPath, latestPath, overwrite: true);
@@ -459,6 +474,10 @@ namespace ParkingLotTool.Tools
             if (!matchesResult && _lastPreviewLayout != null)
                 notes.Add("Das aktuelle Polygon weicht vom letzten fertigen Layout ab; "
                     + "Polygon und Ergebnisrevision sind deshalb getrennt ausgewiesen.");
+            if (inputSource == "aktuelles gezeichnetes Polygon" && _buildSettings == null
+                && _gescheitertRevision == _geometryRevision)
+                notes.Add($"Die Vorschau zu Stand {_gescheitertRevision} ist gescheitert; "
+                    + "LayoutSettings stammen aus genau diesem Lauf.");
 
             return new DebugDumpDocument
             {
@@ -577,9 +596,26 @@ namespace ParkingLotTool.Tools
             var withoutTriangles = 0;
             var grassArea = 0.0;
             var asphaltArea = 0.0;
+            /*
+             * KLONE ZAEHLEN MIT, UND NUR DIE DIESES PARKPLATZES (2026-10-09).
+             *
+             * Seit dem 2026-09-23 baut der Mod mit eigenen Klonen ("PLT ...
+             * (Grass Surface 01, -95)"), verglichen wurde aber weiter mit dem
+             * Vorbildnamen. Folge: ein 18 Sekunden alter Parkplatz meldete
+             * "41 von 41 gebauten Flaechen stehen nicht in der Welt" - ein
+             * Fehlalarm, der jede Auswertung in die falsche Richtung schickt.
+             * Jetzt zaehlt das Vorbild im Klonnamen, und nur Flaechen, deren
+             * Besitzer dieses Lot ist.
+             */
+            string Vorbild(string name)
+                => Flaechenklonname.TryLese(name, out var vorbild, out _, out _) ? vorbild : name;
+            bool VomLot(DebugEntity besitzer)
+                => _lotOwner == Entity.Null || besitzer == null
+                   || (besitzer.Index == _lotOwner.Index && besitzer.Version == _lotOwner.Version);
             foreach (var item in world?.Areas ?? Array.Empty<DebugExistingArea>())
             {
-                var name = item.Prefab?.Name;
+                if (!VomLot(item.Owner)) continue;
+                var name = Vorbild(item.Prefab?.Name);
                 var isGrass = string.Equals(name, GrassSurfaceName,
                     StringComparison.OrdinalIgnoreCase);
                 var isAsphalt = string.Equals(name, PavementSurfaceName,
@@ -709,6 +745,7 @@ namespace ParkingLotTool.Tools
         {
             var gewaehlt = _abzugVonLot;
             _abzugVonLot = Entity.Null;
+            _vergleichLot = Entity.Null;
             if (gewaehlt != Entity.Null && EntityManager.Exists(gewaehlt)
                 && TryReadBuildReceipt(gewaehlt, out var zettel,
                     out var punkte, out var zufahrten, out _, out _, out _,
@@ -721,6 +758,7 @@ namespace ParkingLotTool.Tools
                     zufahrten ?? Array.Empty<Entrance>());
                 source = "gebauter Parkplatz " + gewaehlt.Index
                     + " (Bauzettel)";
+                _vergleichLot = gewaehlt;
                 return;
             }
 
@@ -730,7 +768,8 @@ namespace ParkingLotTool.Tools
                 world = new float3[_worldPoints.Count];
                 for (var i = 0; i < _points.Count; i++) site[i] = _points[i];
                 for (var i = 0; i < _worldPoints.Count; i++) world[i] = _worldPoints[i];
-                settings = (_buildSettings ?? _lastPreviewSettings ?? LayoutSettings.Cs2).Clone();
+                var gescheitert = _gescheitertRevision == _geometryRevision ? _gescheitertSettings : null;
+                settings = (_buildSettings ?? gescheitert ?? _lastPreviewSettings ?? LayoutSettings.Cs2).Clone();
                 source = "aktuelles gezeichnetes Polygon";
                 return;
             }

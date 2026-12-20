@@ -30,6 +30,7 @@ export type SettingKey =
   | "GreenMedian"
   | "CrossCaps"
   | "Randstrassen"
+  | "CrossRoads"
   | "AngleMode";
 
 export const panelOpen$ = bindValue<boolean>(MOD, "PanelOpen", false);
@@ -42,6 +43,9 @@ export const selectedParkingFee$ = bindValue<number>(
   MOD, "SelectedParkingFee", 0);
 export const setSelectedParkingFee = (fee: number) =>
   trigger(MOD, "SetSelectedParkingFee", fee);
+/** Issue #23: Parkplatz mit oder ohne Personal, im Infofenster gesetzt. */
+export const setOhnePersonal = (ohne: boolean) =>
+  trigger(MOD, "SetOhnePersonal", ohne);
 
 export const edgeSetback$ = bindValue<number>(MOD, "EdgeSetback", 1);
 export const aisleWidth$ = bindValue<number>(MOD, "AisleWidth", 7);
@@ -49,6 +53,7 @@ export const crossWidth$ = bindValue<number>(MOD, "CrossWidth", 3);
 export const greenMedian$ = bindValue<boolean>(MOD, "GreenMedian", true);
 export const crossCaps$ = bindValue<boolean>(MOD, "CrossCaps", true);
 export const randstrassen$ = bindValue<boolean>(MOD, "Randstrassen", true);
+export const crossRoads$ = bindValue<boolean>(MOD, "CrossRoads", true);
 export const medianWidth$ = bindValue<number>(MOD, "MedianWidth", 2.5);
 /**
  * Wie viele Buchten zwischen zwei Verbindungsstrassen liegen.
@@ -87,6 +92,10 @@ export const altEngineOhneWarnung$ =
 export const autoEntryMode$ = bindValue<boolean>(MOD, "AutoEntryMode", true);
 export const setAutoEntryMode = (v: boolean) =>
   trigger(MOD, "SetAutoEntryMode", v);
+/** Strassenkurve folgen - gespeicherte Einstellung, Standard aus. */
+export const followCurves$ = bindValue<boolean>(MOD, "FollowCurves", false);
+export const setFollowCurves = (v: boolean) =>
+  trigger(MOD, "SetFollowCurves", v);
 
 export const edgeSetbackDefault$ = bindValue<number>(MOD, "EdgeSetbackDefault", 1);
 export const aisleWidthDefault$ = bindValue<number>(MOD, "AisleWidthDefault", 7);
@@ -94,6 +103,7 @@ export const crossWidthDefault$ = bindValue<number>(MOD, "CrossWidthDefault", 3)
 export const greenMedianDefault$ = bindValue<boolean>(MOD, "GreenMedianDefault", true);
 export const crossCapsDefault$ = bindValue<boolean>(MOD, "CrossCapsDefault", true);
 export const randstrassenDefault$ = bindValue<boolean>(MOD, "RandstrassenDefault", true);
+export const crossRoadsDefault$ = bindValue<boolean>(MOD, "CrossRoadsDefault", true);
 export const medianWidthDefault$ = bindValue<number>(MOD, "MedianWidthDefault", 2.5);
 export const crossBaysDefault$ = bindValue<number>(MOD, "CrossBaysDefault", 9);
 export const angleModeDefault$ = bindValue<string>(MOD, "AngleModeDefault", "edge");
@@ -142,6 +152,10 @@ export const aisles$ = bindValue<number>(MOD, "Aisles", 0);
 export const rowAngleResult$ = bindValue<string>(MOD, "RowAngleResult", "");
 export const siteArea$ = bindValue<string>(MOD, "SiteArea", "");
 export const status$ = bindValue<string>(MOD, "Status", "");
+/** "", "zuKlein" oder "zuKleinRandstrassen" - Grund fuer eine fehlende Vorschau. */
+export const vorschaufehler$ = bindValue<string>(MOD, "Vorschaufehler", "");
+/** Edit wartet auf seine erste Vorschau - das Panel ist so lange gesperrt. */
+export const editOeffnet$ = bindValue<boolean>(MOD, "EditOeffnet", false);
 
 /**
  * Angezeigte Sprache als Kennung des Spiels ("en-US", "de-DE", ...).
@@ -197,6 +211,11 @@ export const setSurfaceDecorationOn = (v: boolean) => trigger(MOD, "SetSurfaceDe
  * Der Belag laeuft ueber den Fussgaengerweg der Strasse bis an den Asphalt.
  * EIN Schalter fuer alle Zufahrten - so vom Nutzer entschieden.
  */
+export const echteVorschau$ = bindValue<number>(MOD, "EchteVorschau", 0);
+export const setEchteVorschau = (art: number) => trigger(MOD, "SetEchteVorschau", art);
+export const surfacePreview$ = bindValue<boolean>(MOD, "SurfacePreview", false);
+export const setSurfacePreview = (an: boolean) => trigger(MOD, "SetSurfacePreview", an);
+
 export const surfaceApronOn$ = bindValue<boolean>(MOD, "SurfaceApronOn", true);
 
 /**
@@ -207,6 +226,7 @@ export const surfaceApronOn$ = bindValue<boolean>(MOD, "SurfaceApronOn", true);
  * Spalten nebeneinander liegen oder untereinander.
  */
 export const panelStil$ = bindValue<string>(MOD, "PanelStil", "horizontal");
+export const panelFarben$ = bindValue<string>(MOD, "PanelFarben", "bunt");
 
 /**
  * DIE FANGOPTIONEN GEHOEREN DEM SPIEL, NICHT UNS.
@@ -368,6 +388,27 @@ export const setZoningSeitenModus = (an: boolean) =>
   trigger(MOD, "SetZoningSeitenModus", an);
 export const setZoningModus = (an: boolean) =>
   trigger(MOD, "SetZoningModus", an);
+/* "Edge zoning": nur die Linien des Umrisses (seit 21.10. eigener Knopf,
+   "Zoning road sides" bedient nur noch die Zoningstrassen). */
+export const zoningRandModus$ = bindValue<boolean>(MOD, "ZoningRandModus", false);
+export const setZoningRandModus = (an: boolean) =>
+  trigger(MOD, "SetZoningRandModus", an);
+/* Werkzeugmodus beim Setzen: "ziehen" oder "fest". Feste Groesse und
+   gemerkte Groessen ("2x2;4x3") stehen in den Optionen und bleiben ueber
+   einen Neustart; die Grenzen kommen aus den Mod-Einstellungen. */
+export const zoningPlatzierart$ = bindValue<string>(MOD, "ZoningPlatzierart", "ziehen");
+export const setZoningPlatzierart = (art: string) =>
+  trigger(MOD, "SetZoningPlatzierart", art);
+export const zoningFestBreite$ = bindValue<number>(MOD, "ZoningFestBreite", 3);
+export const zoningFestTiefe$ = bindValue<number>(MOD, "ZoningFestTiefe", 2);
+export const setZoningFestGroesse = (breite: number, tiefe: number) =>
+  trigger(MOD, "SetZoningFestGroesse", breite, tiefe);
+export const zoningVorlagen$ = bindValue<string>(MOD, "ZoningVorlagen", "");
+export const speichereZoningVorlage = () => trigger(MOD, "SpeichereZoningVorlage");
+export const entferneZoningVorlage = (vorlage: string) =>
+  trigger(MOD, "EntferneZoningVorlage", vorlage);
+export const zoningGrenzeBreite$ = bindValue<number>(MOD, "ZoningGrenzeBreite", 25);
+export const zoningGrenzeTiefe$ = bindValue<number>(MOD, "ZoningGrenzeTiefe", 25);
 export const zoningWinkelmodus$ =
   bindValue<string>(MOD, "ZoningWinkelmodus", "edge");
 export const setZoningWinkelmodus = (modus: string) =>
@@ -383,6 +424,9 @@ export const zoningAussentiefe$ =
   bindValue<number>(MOD, "ZoningAussentiefe", 2);
 export const setZoningAussentiefe = (n: number) =>
   trigger(MOD, "SetZoningAussentiefe", n);
+/* Kacheln einer Outer zone, die CS2 nach dem Bauen verwirft - in der
+   Vorschau gelb mit X. 0 = keine. */
+export const zoningVerloren$ = bindValue<number>(MOD, "ZoningVerloren", 0);
 export const zoningLinienwahl$ =
   bindValue<boolean>(MOD, "ZoningLinienwahl", false);
 export const setZoningLinienwahl = (an: boolean) =>
@@ -395,9 +439,18 @@ export const zoningAuswahl$ = bindValue<number>(MOD, "ZoningAuswahl", -1);
 export const zoningFlaechen$ = bindValue<number>(MOD, "ZoningFlaechen", 0);
 export const zoningParzellen$ = bindValue<number>(MOD, "ZoningParzellen", 0);
 export const trennungFertig = () => trigger(MOD, "TrennungFertig");
+/* Teilen als eigener Schritt (2026-10-08): starten, abbrechen, entfernen.
+   Teilflaechenzahl 0 heisst: nicht geteilt. */
+export const teilen = () => trigger(MOD, "Teilen");
+export const teilenAbbrechen = () => trigger(MOD, "TeilenAbbrechen");
+export const teilungEntfernen = () => trigger(MOD, "TeilungEntfernen");
+export const teilflaechenzahl$ = bindValue<number>(MOD, "Teilflaechenzahl", 0);
 export const liveLog$ = bindValue<boolean>(MOD, "LiveLog", false);
 export const liveLogPfad$ = bindValue<string>(MOD, "LiveLogPfad", "");
 export const liveLogUmschalten = () => trigger(MOD, "LiveLogUmschalten");
+export const postsonde$ = bindValue<boolean>(MOD, "Postsonde", false);
+export const postsondePfad$ = bindValue<string>(MOD, "PostsondePfad", "");
+export const postsondeUmschalten = () => trigger(MOD, "PostsondeUmschalten");
 export const ueberlappungsstand$ = bindValue<string>(
   MOD, "Ueberlappungsstand", "");
 export const ueberlappungMessen = () => trigger(MOD, "UeberlappungMessen");
@@ -450,6 +503,8 @@ export const meldungAbsturz = () => trigger(MOD, "MeldungAbsturz");
 export const meldungVorschau = () => trigger(MOD, "MeldungVorschau");
 export const meldungBau = () => trigger(MOD, "MeldungBau");
 export const meldungOrdner = () => trigger(MOD, "MeldungOrdner");
+/** Oeffnet ein Anleitungsvideo im Browser; die Adressen stehen in C#. */
+export const oeffneVideo = (kennung: string) => trigger(MOD, "OeffneVideo", kennung);
 /** Was beim letzten Lauf auffiel - ungefiltert, eine Zeile je Hinweis. */
 export const baubefund$ = bindValue<string>(MOD, "Baubefund", "");
 /** Groesse, Zeit, Modfassung des letzten Laufs - fuer eine Meldung ohne Datei. */
@@ -472,6 +527,7 @@ export const setRowAngle = (v: number) => trigger(MOD, "SetRowAngle", v);
 export const setGreenMedian = (v: boolean) => trigger(MOD, "SetGreenMedian", v);
 export const setCrossCaps = (v: boolean) => trigger(MOD, "SetCrossCaps", v);
 export const setRandstrassen = (v: boolean) => trigger(MOD, "SetRandstrassen", v);
+export const setCrossRoads = (v: boolean) => trigger(MOD, "SetCrossRoads", v);
 export const setAngleMode = (v: string) => trigger(MOD, "SetAngleMode", v);
 export const setEngine = (v: string) => trigger(MOD, "SetEngine", v);
 export const setAltEngineOhneWarnung = (v: boolean) =>
@@ -496,6 +552,13 @@ export const syncOffen$ = bindValue<number>(MOD, "SyncOffen", 0);
 /** Synchronisieren + Reparieren + Bauplan: was in der Parkplatzliste zu tun ist. */
 export const arbeitOffen$ = bindValue<number>(MOD, "ArbeitOffen", 0);
 export const syncLaeuft$ = bindValue<string>(MOD, "SyncLaeuft", "");
+/** "" = laeuft normal; sonst haengt der Sync ("stopped" / "stalled") - Klick meldet es. */
+export const syncHaengt$ = bindValue<string>(MOD, "SyncHaengt", "");
+export const syncMelden = () => trigger(MOD, "SyncMelden");
+export const syncHaengtSchliessen = () => trigger(MOD, "SyncHaengtSchliessen");
+/** Dev-Debug: Haenger-Hinweis zum Testen einblenden. */
+export const syncHaengerTest$ = bindValue<boolean>(MOD, "SyncHaengerTest", false);
+export const syncHaengerTestUmschalten = () => trigger(MOD, "SyncHaengerTestUmschalten");
 /** Zaehlt hoch, wenn waehrend Sync/Reparatur jemand das Werkzeug oeffnen wollte. */
 export const syncPuls$ = bindValue<number>(MOD, "SyncPuls", 0);
 export const syncAuto$ = bindValue<boolean>(MOD, "SyncAuto", false);

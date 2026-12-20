@@ -1,9 +1,145 @@
 # Changelog
 
-## 1.0.7 — October 6, 2026
+## 1.1.4 — November 6, 2026
 
+- Addition: a "Panel colors" setting. "Game theme" uses the accent color of the game's interface style instead of one color per column (thanks scunthorpe).
+- Fix: PLT's invisible paths and its surfaces no longer show up as duplicates in Find It (thanks mcarch1892002).
+- Known issue: a bridge directly over an alley entrance shows the surface on top of the bridge. This is a limit of the game and probably can't be fixed.
+
+## 1.1.3 — November 3, 2026
+
+- Fix: a lot whose background repair failed could stay locked after every load ("Updating parking lots is stuck"). Undoing the repair now finds the lot's own unchanged paths again (#25, #27, thanks Tokerocraft and d9sfmg255y-lab).
+- Fix: updating old lots skipped lots with a narrow car entrance, because their entrance path wasn't recognized (#27).
+- Fix: with low frame rates PLT wrote a log line for nearly every frame, which could cause error popups from the game's logger. Now at most one line per second (#26, thanks aeonfluxx75).
+- Fix: surfaces cloned from packs like G87 or EAI no longer draw on bridges and are no longer dropped while loading.
+- Fix: "Lot too small" in the preview is no longer logged as an error, so tools like Skyve don't list it as an exception (thanks mandaroke).
+- Addition: a save made with a newer PLT version is no longer misread by an older one. PLT leaves its lots as they are, turns off sync, repair and editing, and asks you not to save and to install the newer version.
+- Known issue: a bridge directly over an alley entrance shows the surface on top of the bridge. This is a limit of the game and probably can't be fixed.
+
+## 1.1.2 — October 29, 2026
+
+- Fix: with some surface packs (for example from G87) the frame rate could drop sharply, because the same error was written to the log many times per second; this also made "Updating parking lots" look stuck (#24, thanks zcndgn2310 and kajanpb).
+- Fix: the preview no longer fails with an edge setback of 0, perimeter roads and no entrance yet (#19).
+- Known issue: a bridge directly over an alley entrance shows the surface on top of the bridge. This is a limit of the game and probably can't be fixed.
+
+## 1.1.1 — October 29, 2026
+
+**There was a bug: since early October, parking lots could lose their paths, and it went unnoticed until recently. It is fixed now. If one of your lots is affected, open the Parking lots list and press "Repair" on it: it is rebuilt with the same shape and settings. Sorry for the inconvenience.**
+
+- Addition: a "With staff" switch in each lot's info panel: without staff a lot has no employees, so the city pays no wages for it; maintenance stays (thanks thowelljr5).
+- Improvement: alleys get their own road surface that also covers their round end at the perimeter road.
+- Improvement: the parking lot list stays usable at large text sizes.
+- Improvement: the infos on the parking lot cards change every 15 s whenever the tab is open.
+- Improvement: "Remove all PLT parking lots" tears lots down like the bulldozer, so a city road is joined again where an alley met it.
+- Change: updating old lots only renews their surfaces; a lot whose paths don't match its build plan is left untouched.
+- Fix: asphalt and grass no longer appear on a bridge above a parking lot (thanks thowelljr5).
+- Fix: demolishing an updated or repaired lot also removes its alleys, zoning roads and paths.
+- Fix: the upkeep in the info panel and the parking lot list now includes the employees' wages, which the city always paid.
+- Fix: the panel no longer runs off the screen at large text sizes or on wide screens (thanks Marcaliseth).
+- Fix: the tab row stays on one line on wide screens (thanks Mxdanger).
+- Fix: hovering over buildings or roads no longer stalls an update in progress.
+- Fix: "Remove all PLT parking lots" waits while an update, repair or edit is still running.
+- Fix: a failed background rebuild no longer leaves a lot locked with a hole.
+- Fix: lots without a zoning road name in their build plan can be updated again.
+- Fix: utility lines no longer count as paths outside the lot.
+- Fix: curve points in the preview are no longer red.
+- Known issue: a bridge directly over an alley entrance shows the surface on top of the bridge. This is a limit of the game and probably can't be fixed.
+
+## 1.1.0 — October 21, 2026
+
+- Addition: support for curved roads. Just click along a curved road and the parking lot follows.
+- Addition: real preview of surfaces, lamps and plants in a movable cut-out.
+- Addition: redesigned zoning tab: drag a patch or place it at a fixed size with saved presets (thanks Mxdanger).
+- Addition: zoning tiles the game won't build are shown yellow with an X, and the lot keeps its surfaces there.
+- Improvement: faster preview.
+- Improvement: aisles and paths end before an outer band, so the game zones the whole band.
+- Improvement: the zoning tab explains each tool with a small drawing.
+- Improvement: snapping toggles use the game's blue (thanks Mxdanger).
+- Improvement: an entrance with no road nearby gets an 8 m alley stub.
+- Improvement: the panel shows "Opening parking lot …" while a lot opens for editing.
+- Change: lots without any city road no longer ask to synchronize.
+- Change: "Zoning road sides" is now "Inner zoning"; the outer band depth is only active in Edge zoning and Inner zoning.
+- Change: an outer band is 2 to 6 tiles deep and can't go on all four sides of a patch.
+- Fix: lamps switch on at night and off in the morning (thanks NCC1701py).
+- Fix: no more gaps in perimeter roads.
+- Fix: large surfaces with many corners are no longer dropped.
+- Fix: edge zoning can't be placed where a city road runs right outside the line.
+- Fix: the ground under parcels can be switched off again.
+
+## 1.0.12 — October 17, 2026
+
+- Addition: Russian, Polish and Korean.
+- Improvement: saving is safe at any moment while a lot is being built, edited or updated; unfinished work continues after loading.
+- Improvement: all windows follow the game's UI scaling and text size and never grow past the screen.
+- Improvement: the edit section says why a parking lot can't be edited.
+- Improvement: sync reports stay small.
+- Improvement: the post probe also records the mail supplier, its trucks and leftovers in the save.
+- Change: the mod language follows the game language by default; every installation is switched to "Automatic" once.
+- Fix: saving during a demolition no longer leaves parts behind.
+- Fix: saving right after an edit no longer undoes it.
+- Fix: if restoring an interrupted edit fails, the lot is rebuilt from its build plan instead of staying locked.
+- Fix: lots no longer stay locked when a save lost their path types (thanks PlatinMartin).
+- Fix: restoring an interrupted edit no longer gets stuck on a connection point of the wrong path type.
+- Fix: a connection point shared with a city road no longer locks a lot.
+- Fix: a lot's utility lines and bus stops are always removed with it; your own bus stops are never taken over.
+- Fix: tooltips and the list's edit button no longer break letter by letter.
+- Fix: bus stop signs with an invalid position are skipped.
+- Fix: a log file the game can't write no longer repeats an error every frame.
+
+## 1.0.11 — October 13, 2026
+
+- Addition: when updating parking lots gets stuck, its message says so; one click writes a small sync report, opens its folder and a prefilled GitHub problem report.
+- Improvement: when the area is too small for a parking row, the build button turns yellow and says why, a hint next to the cursor explains it, the perimeter roads switch blinks if it is on, and entrances can still be placed.
+- Improvement: in "Split area", the point under the cursor lights up in the color of the split line.
+- Change: "How it works" shows the episodes in their new order, episode 2 is now "Advanced Building and Mod Settings"; shorter tooltip for "Reset window position".
+- Fix: "Updating parking lots" could stay forever after loading a save made while lots were being updated (thanks PlatinMartin).
+- Fix: after splitting or moving points, picking a new line for a sub-area could have no effect.
+- Fix: with the automatic entrance mode switched off, the entrance buttons stayed locked after closing an outline that was too small.
+
+## 1.0.10 — October 12, 2026
+
+- Addition: Brazilian Portuguese (thanks CrNet0), Spanish and French, automatic or chosen in the mod settings.
+- Addition: parking lots show in the "Roads" info view, colored like the base-game lots and with the parking icon, and count towards its parking capacity and availability (thanks TheEsotericEric).
+- Addition: "Post probe" in the Dev-Debug tab, to help track down a reported post office problem.
+- Fix: possible crash when bulldozing a large parking lot while the bulldozer was still active.
+- Fix: some parking lots found no staff because their workplace had lost its road connection; "Synchronize" restores it.
+- Fix: updating parking lots could stay stuck for good, for example after "Synchronize all" while a preview was still being calculated, or when replacing plants or lamps ran into an error.
+
+## 1.0.9 — October 11, 2026
+
+- Addition: Japanese and Simplified Chinese, automatic or chosen in the mod settings.
+- Addition: "Cross roads" switch under "Cross road every" turns off the cross roads between the rows.
+- Change: "Median" is now called "Median green".
+- Fix: a freshly built lot asked to be synchronized right away.
+- Fix: the undo and redo buttons were empty when the game runs in Japanese (and possibly other languages).
+
+## 1.0.8 — October 11, 2026
+
+- Improvement: the surface and plant lists open where you left them.
+- Improvement: "Report a problem" has a button that opens a new GitHub problem report.
+- Fix: possible crash when a repair or update finished in the background.
+- Fix: "Parking lots can be updated" kept coming back when a lot also offered "Repair"; it now shows its "Synchronize" button too.
+- Fix: "Repair" was offered for lots whose alley connects to a wide road, and repairing changed nothing.
+- Fix: some lots could not hire workers because their building had no road connection; "Synchronize" connects it.
+- Fix: an update could be skipped silently when a needed part was not loaded yet.
+- Fix: no preview when a point on a straight edge was snapped a few millimetres off the line.
+
+## 1.0.7 — October 9, 2026
+
+- Addition: "How it works" tab with the tutorial videos; the first one, "Basics", is out.
+- Addition: "Upkeep costs" in the mod settings scales the upkeep of all parking lots (100 %, 75 %, 50 %, 25 % or off).
+- Change: "Align to polygon line" aligns the whole lot; splitting is now its own "Split area" button, with "Remove split".
 - Improvement: improved language system for further additions; all texts now live in language files in the mod folder.
+- Improvement: "Edge" or "Fixed" turns alignment off but keeps the lines and the split; "Align" brings them back.
+- Improvement: the split follows the shape when points are moved or deleted.
 - Fix: some texts in the status bar, tooltips and panel stayed in the other language.
+- Fix: the parking lot list showed half the real upkeep when the road services budget was at 100 %.
+- Fix: some asphalt and grass surfaces were not built; "Synchronize" adds them to existing lots.
+- Fix: in a narrow arm of a lot, paths could run across the lot and far outside it; affected lots show "Repair" in the list (thanks kunred).
+- Fix: where a narrow arm is too tight for the road, parking spaces no longer line the end of the arm without a path; it stays green.
+- Fix: some parking decals pointed towards the median instead of the road; editing a lot applies it.
+- Fix: possible crash when splitting an area.
+- Fix: crash when resetting the alignment while a split had no line.
 
 ## 1.0.6 — October 6, 2026
 

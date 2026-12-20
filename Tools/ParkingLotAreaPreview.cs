@@ -61,6 +61,8 @@ namespace ParkingLotTool.Tools
         private EntityQuery _definitionQuery;
         private Entity _grassSurfacePrefab = Entity.Null;
         private Entity _vorflaechenPrefab = Entity.Null;
+        /** Der Vorflaechen-Klon fuer den Strassenbelag - auch ohne Vorflaeche (Issue #22). */
+        private Entity _strassenbelagPrefab = Entity.Null;
         /** Klon des Hauptbelags, der auch auf Strassen zeichnet. */
         private Entity _asphaltBelagPrefab = Entity.Null;
         private bool _vorflaechenPrefabAusstehend;
@@ -207,7 +209,14 @@ namespace ParkingLotTool.Tools
         private void FuettereePflanzen()
         {
             if (Flaechennetz == null) return;
-            Flaechennetz.FuegePflanzen(_overlay.Pflanzen,
+            var pflanzen = _overlay.Pflanzen;
+            if (_objektMusterArt == EchteVorschauArt.Vegetation && _objektMusterBereich.HasValue)
+            {
+                var rest = new System.Collections.Generic.List<(float3 Position, bool Tree)>();
+                foreach (var p in pflanzen) if (!EchteVorschau.Enthaelt(_objektMusterBereich.Value,p.Position.xz)) rest.Add(p);
+                pflanzen = rest;
+            }
+            Flaechennetz.FuegePflanzen(pflanzen,
                 ParkingLotPreviewStyle.VegetationTreeColor,
                 ParkingLotPreviewStyle.VegetationShrubColor,
                 ParkingLotPreviewStyle.VegetationTreeDiameter,
@@ -255,11 +264,17 @@ namespace ParkingLotTool.Tools
             var vorflaecheAn = belagAn && (_baukontext?.Zettel.SurfaceApronOn ?? _uiSystem?.VorflaecheAn ?? true);
 
             var netz = Flaechennetz;
+            netz.SetzeMuster(_surfaceMusterMitte);
             netz.BeginneFlaechen();
             if (layout != null)
             {
                 if (belagAn)
                     netz.FuegeFlaechen(layout.AsphaltSurface, belagfarbe, 0f);
+                // Die Alley hat seit Issue #22 einen eigenen Belag; ohne ihn
+                // stand in der Vorschau dort ein Loch. Die Fahrbahn liegt
+                // ueber dem Asphalt und fehlt hier also nicht.
+                if (belagAn)
+                    netz.FuegeFlaechen(layout.StrassenbelagSurface, belagfarbe, 0f);
                 if (vorflaecheAn)
                     netz.FuegeFlaechen(_vorflaechenSicht, belagfarbe, 0f);
                 if (belagAn)
@@ -307,6 +322,7 @@ namespace ParkingLotTool.Tools
 
         private void ClearAreaPreviewLayout(string context)
         {
+            EntferneSurfacePreview(context);
             // Kein Layout, keine Fuellung. Steht hier und nicht an den elf
             // Aufrufstellen: `_overlay.ClearLayout()` und diese Methode laufen
             // immer zusammen, und eine von beiden vergisst man sonst.
@@ -407,6 +423,10 @@ namespace ParkingLotTool.Tools
                 out var asphaltRaeumerFehler,
                 out var asphaltRaeumerAufgegeben,
                 VorflaechePrioritaet, raeumt: true);
+            // Derselbe Schluessel wie die Vorflaeche, also derselbe Klon - aber
+            // unabhaengig davon, ob die Vorflaeche eingeschaltet ist.
+            _strassenbelagPrefab = VorflaechenPrefab(_pavementSurfacePrefab,
+                out _, out _, VorflaechePrioritaet);
             /*
              * DER PARZELLENBODEN GEHOERT AUCH DAZU.
              *

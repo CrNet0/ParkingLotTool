@@ -15,7 +15,9 @@ namespace ParkingLotTool.Tools
      * aneinanderstossen, gibt es eine Kante, an der sie das tun.
      *
      * Also stossen sie nicht mehr aneinander: die Vorflaeche wird in den
-     * Asphaltring EINGESETZT. Der Umriss laeuft dann in einem Zug von der
+     * Asphaltring EINGESETZT. (Seit 28.10. in den FAHRBAHNring - der Asphalt
+     * zeichnet seit Issue #22 nur aufs Gelaende, die Vorflaeche muss aber auf
+     * Gehweg und Bordstein; die Parameter heissen weiter "asphalt".) Der Umriss laeuft dann in einem Zug von der
      * Fahrgasse ueber die Polygonkante bis an die Fahrbahn. Genau so hat das
      * Projekt schon einmal die Nahtfreiheit beim Gras erreicht - ein Umriss
      * statt aneinandergelegter Teilstuecke.
@@ -108,7 +110,7 @@ namespace ParkingLotTool.Tools
             einzelnArt = offenArt.ToArray();
 
             var text = "PLT-Vorflaeche verschmolzen: " + mitVorflaeche.Count
-                + " Asphaltring(e) erweitert, " + offenRinge.Count
+                + " Fahrbahnring(e) erweitert, " + offenRinge.Count
                 + " Vorflaeche(n) blieben eigenstaendig. "
                 + string.Join(" | ", meldungen);
             if (text != _letzteVerschmelzmeldung)

@@ -1,14 +1,15 @@
 import { useValue } from "cs2/api";
 import { useState } from "react";
 import styles from "./panel.module.scss";
-import {
+import { syncHaengerTest$, syncHaengerTestUmschalten,
   probeState$, probeResults$, probeRunning$, startProbe, cancelProbe, dissectPrefabs,
   toggleCarrierTest, carrierTestRunning$, carrierTestState$, icon,
   liveLog$, liveLogPfad$, liveLogUmschalten,
+  postsonde$, postsondePfad$, postsondeUmschalten,
   ueberlappungsstand$, ueberlappungMessen, prefabsVergleichen,
   buildZoningProbe, measureZoningProbe, cleanupZoningProbe,
 } from "./bindings";
-import { Spalte } from "./controls";
+import { Spalte, SpaltenGruppe } from "./controls";
 import { MarkierSpalten } from "./report";
 import { useTexte } from "./texte";
 
@@ -37,6 +38,9 @@ export const DebugTab = () => {
   const traegerstand = useValue(carrierTestState$);
   const liveAn = useValue(liveLog$);
   const livePfad = useValue(liveLogPfad$);
+  const postAn = useValue(postsonde$);
+  const haengerTest = useValue(syncHaengerTest$);
+  const postPfad = useValue(postsondePfad$);
   const ueberlappungsstand = useValue(ueberlappungsstand$);
   const [zoningRoad, setZoningRoad] = useState("Alley");
   // Der unsichtbare Klon wird als Namenszusatz durchgereicht, damit
@@ -68,12 +72,13 @@ export const DebugTab = () => {
     ["debugUeberlappung", t.kurzDebugUeberlappung],
     ["debugPrefabvergleich", t.kurzDebugPrefabvergleich],
     ["debugLiveLog", t.kurzDebugLiveLog],
+    ["debugPostsonde", t.kurzDebugPostsonde],
   ];
   const [werkzeug, setWerkzeug] = useState("debugLiveLog");
   const abschnitt = (name: string) => ({ versteckt: werkzeug !== name });
 
   return (
-    <div className={styles.spaltenGruppe}>
+    <SpaltenGruppe>
       {/* Der ausfuehrliche Meldeweg - markieren, zaehlen, Bericht schreiben.
           Stand bis zum 2026-09-15 im Melden-Reiter; dort braucht ein Tester
           einen Knopf, keinen dreistufigen Ablauf. */}
@@ -288,6 +293,29 @@ export const DebugTab = () => {
         {livePfad !== "" ? (
           <div className={styles.pathBox}>{livePfad}</div>
         ) : null}
+        {/* Zeigt den Hinweis "Sync haengt" zum Testen des Sync-Berichts. */}
+        <button className={styles.meldeKnopf} onClick={syncHaengerTestUmschalten}>
+          <img src={icon(haengerTest ? "Checkmark" : "Dot")} />
+          <span>{haengerTest ? t.debugSyncHaengerTestAus : t.debugSyncHaengerTest}</span>
+        </button>
+      </Spalte>
+
+      {/* Post-Sonde (Issue #15): misst nur, schreibt eine kleine eigene Datei. */}
+      <Spalte
+        title={t.debugPostsonde}
+        {...abschnitt("debugPostsonde")}
+        ton="Melden"
+        breit
+        bereichTooltip={t.tooltipDebugPostsonde}
+      >
+        <div className={styles.explain}>{t.debugPostsondeHinweis}</div>
+        <button className={styles.meldeKnopf} onClick={postsondeUmschalten}>
+          <img src={icon(postAn ? "Checkmark" : "Dot")} />
+          <span>{postAn ? t.debugPostsondeAus : t.debugPostsondeAn}</span>
+        </button>
+        {postPfad !== "" ? (
+          <div className={styles.pathBox}>{postPfad}</div>
+        ) : null}
       </Spalte>
 
       <Spalte title={t.debugSondeErgebnis}
@@ -300,6 +328,6 @@ export const DebugTab = () => {
           ))
         )}
       </Spalte>
-    </div>
+    </SpaltenGruppe>
   );
 };

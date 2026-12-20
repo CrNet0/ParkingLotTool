@@ -45,6 +45,24 @@ namespace ParkingLotTool.Tools
             new ParkingLotEntranceOverlayState();
 
         private bool _entranceMode;
+        /** Letzte Vorschau scheiterte an "zu klein" (siehe SetzeVorschaufehler). */
+        private bool _vorschauZuKlein;
+        private string _vorschaufehler = string.Empty;
+
+        /** Einzige Stelle, die den Grund einer fehlenden Vorschau setzt oder leert. */
+        private void SetzeVorschaufehler(string ursache, string anlass)
+        {
+            ursache ??= string.Empty;
+            _vorschauZuKlein = ursache.StartsWith("zuKlein", StringComparison.Ordinal);
+            if (ursache == _vorschaufehler) return;
+            _vorschaufehler = ursache;
+            Mod.log.Info("PLT-Vorschaufehler: '" + ursache + "' (" + anlass + ").");
+            _uiSystem?.SetVorschaufehler(ursache);
+            _debugTooltipSystem?.SetVorschauHinweis(
+                ursache == "zuKleinRandstrassen" ? T("vorschauhinweis.zuKleinRandstrassen")
+                : ursache == "zuKlein" ? T("vorschauhinweis.zuKlein")
+                : string.Empty);
+        }
 
         /*
          * MESSUNG FUER SHIFT+KLICK.
@@ -784,7 +802,15 @@ namespace ParkingLotTool.Tools
                 if (!hasBounds)
                 {
                     along = math.clamp(rawAlong, 0f, gate.EdgeLength);
-                    blockReason = EntranceBlockReason.NoRoom;
+                    /*
+                     * ZU KLEIN: EINFAHRT TROTZDEM ERLAUBT (Nutzer 2026-10-13).
+                     * Der Eckabstand passt nicht, weil die ganze Flaeche zu
+                     * klein ist - meist wegen der Randstrassen. Die Sperre
+                     * zwang den Spieler, ohne Erklaerung den Schalter zu
+                     * suchen. Jetzt darf er setzen; Bauknopf und blinkender
+                     * Schalter sagen, was noch fehlt.
+                     */
+                    if (!_vorschauZuKlein) blockReason = EntranceBlockReason.NoRoom;
                 }
                 else
                 {
@@ -892,9 +918,34 @@ namespace ParkingLotTool.Tools
                 || StadtstrasseNaheAn(_points[edge]);
             var endeFrei = endCorner
                 || StadtstrasseNaheAn(_points[(edge + 1) % _points.Count]);
-            minimum = startFrei ? 0f : normalMargin;
-            maximum = length - (endeFrei ? 0f : normalMargin);
+            minimum = startFrei ? 0f : math.max(0f, normalMargin - KurvenrandBis(edge, rueckwaerts: true, normalMargin));
+            maximum = length - (endeFrei ? 0f : math.max(0f, normalMargin - KurvenrandBis(edge, rueckwaerts: false, normalMargin)));
             return minimum <= maximum + ParkingGeometry.FitEps;
+        }
+
+        /**
+         * EIN KURVENKNICK IST KEINE ECKE (19.10.).
+         *
+         * Der Eckabstand oben gilt je Polygonkante. Eine Kurve besteht aber
+         * aus Sehnen von hoechstens 16 m, und jede brauchte 2 x 9,5 m - am
+         * Bordstein fiel das nur nicht auf, weil dort an jedem Knick die
+         * Stadtstrasse liegt. Eine 14 m nach innen versetzte Kurve meldete
+         * auf jeder Sehne "Zu wenig Rand". Hier zaehlt der Rand ueber die
+         * Zwischenpunkte einer Kurve hinweg bis zur naechsten echten Ecke.
+         * Nur Kurvenzwischenpunkte: handgezeichnete Formen bleiben, wie sie sind.
+         */
+        private float KurvenrandBis(int edge, bool rueckwaerts, float genug)
+        {
+            int n = _points.Count;
+            int ecke = rueckwaerts ? edge : (edge + 1) % n;
+            float strecke = 0f;
+            for (int schritt = 0; schritt < n && strecke < genug && IstKurvenzwischenpunkt(ecke); schritt++)
+            {
+                int weiter = rueckwaerts ? (ecke - 1 + n) % n : (ecke + 1) % n;
+                strecke += math.distance(_points[ecke], _points[weiter]);
+                ecke = weiter;
+            }
+            return strecke;
         }
 
         /**

@@ -42,6 +42,13 @@ namespace ParkingLotTool
          */
         internal static bool WirtschaftAn => Optionen == null || Optionen.Wirtschaft;
 
+        /**
+         * Anteil des Unterhalts, den die Parkplaetze zahlen (1 = Vanilla-Niveau).
+         * Vor dem Laden der Optionen gilt der Standard, also voll.
+         */
+        internal static float UnterhaltFaktor
+            => Optionen == null ? 1f : (int)Optionen.Unterhalt / 100f;
+
         public void OnLoad(UpdateSystem updateSystem)
         {
             /*
@@ -162,6 +169,29 @@ namespace ParkingLotTool
             _setting.RegisterInOptionsUI();
             AssetDatabase.global.LoadSettings(
                 nameof(ParkingLotTool), _setting, new Setting(this));
+            // Einmal je Installation: jede Sprachwahl wird "Automatisch"
+            // (siehe Setting.SpracheAufAutomatischUmgestellt). Vor dem
+            // Anmelden der Texte, damit gleich die richtige Sprache gilt.
+            if (!_setting.SpracheAufAutomatischUmgestellt)
+            {
+                var vorher = _setting.Sprache;
+                _setting.Sprache = Setting.Sprachwahl.Automatic;
+                _setting.SpracheAufAutomatischUmgestellt = true;
+                _setting.ApplyAndSave();
+                log.Info("PLT-Sprache: einmalig von " + vorher
+                    + " auf Automatic umgestellt (neuer Standard).");
+            }
+            // Einmal je Installation: Kurve folgen an (siehe
+            // Setting.StrassenkurveFolgenEingeschaltet).
+            if (!_setting.StrassenkurveFolgenEingeschaltet)
+            {
+                var vorher = _setting.StrassenkurveFolgen;
+                _setting.StrassenkurveFolgen = true;
+                _setting.StrassenkurveFolgenEingeschaltet = true;
+                _setting.ApplyAndSave();
+                log.Info("PLT-Kurve: \"Kurve folgen\" einmalig eingeschaltet (vorher "
+                    + (vorher ? "an" : "aus") + ", neuer Standard).");
+            }
             /*
              * TEXTE ERST NACH DEN GESPEICHERTEN EINSTELLUNGEN ANMELDEN.
              *
@@ -221,6 +251,8 @@ namespace ParkingLotTool
              */
 
             updateSystem.UpdateAt<ParkingLotUISystem>(SystemUpdatePhase.UIUpdate);
+            // Diagnose fuer Issue #15 (Post), nur auf Knopfdruck im dev-Debug-Reiter.
+            updateSystem.UpdateAt<ParkingLotPostsondeSystem>(SystemUpdatePhase.UIUpdate);
             // Lebenszeichen fuer Absturzberichte, auch im Hauptmenue.
             updateSystem.UpdateAt<ParkingLotHerzschlagSystem>(SystemUpdatePhase.MainLoop);
             // Einmal nach dem Laden: Masse und Lichtbedingungen der Laternen.
@@ -245,10 +277,14 @@ namespace ParkingLotTool
             // Synchronisieren: bestehende Parkplaetze nachruesten, gedrosselt.
             // UIUpdate, weil es auch in der Pause laufen soll und die
             // Bindungen fuer Liste, Panelkopf und Fortschrittsmeldung traegt.
+            updateSystem.UpdateAt<ParkingLotAuftragsSystem>(SystemUpdatePhase.UIUpdate);
             updateSystem.UpdateAt<ParkingLotSyncSystem>(SystemUpdatePhase.UIUpdate);
             // Parkplaetze mit Flaechen/Pflanzen aus nicht geladenen Mods:
             // erkennen, in der Liste zeigen, auf Klick reparieren.
             updateSystem.UpdateAt<ParkingLotFehlendeAssetsSystem>(SystemUpdatePhase.UIUpdate);
+            // Gebaute Parkplaetze mit falsch verlegten Wegen (Issue #10):
+            // erkennen, gegenpruefen, in der Liste zum Reparieren anbieten.
+            updateSystem.UpdateAt<ParkingLotWegpruefungSystem>(SystemUpdatePhase.UIUpdate);
             // Der Hinweis am Mauszeiger waehrend der Linienauswahl. Gleiche
             // Phase wie die Vanilla-Werkzeugtooltips.
             updateSystem.UpdateAt<ParkingLotAlignTooltipSystem>(
@@ -264,17 +300,36 @@ namespace ParkingLotTool
                 SystemUpdatePhase.UIUpdate);
             updateSystem.UpdateAt<ParkingLotToolSystem>(SystemUpdatePhase.ToolUpdate);
             updateSystem.UpdateAfter<ParkingLotHintergrundSystem, Game.Tools.ToolOutputBarrier>(SystemUpdatePhase.ToolUpdate);
+            // Issue #16: Prefab-Verweise in unseren gespeicherten Puffern beim
+            // Laden umbiegen (und beim Speichern als benutzt melden) - vor dem
+            // letzten CheckPrefabReferencesSystem der Phase, wie CS2 selbst.
+            updateSystem.UpdateAfter<ParkingLotPrefabVerweiseSystem, Game.Serialization.SecondaryPrefabReferencesSystem>(SystemUpdatePhase.PrefabReferences);
             // Sync-Schritt 9: Fahrwege per Vanilla-Ersetzen tauschen. Das
             // Werkzeug laeuft wie jedes Werkzeug in ToolUpdate, die Steuerung
             // schaltet es ausserhalb davon ein und wieder aus.
             updateSystem.UpdateAt<ParkingLotFahrwegTauschWerkzeug>(SystemUpdatePhase.ToolUpdate);
             updateSystem.UpdateAt<ParkingLotFahrwegTauschSystem>(SystemUpdatePhase.UIUpdate);
+            // Gassen mit Stadtteilung vor dem Neubau eines Parkplatzes ohne Wegenetz (28.10.).
+            updateSystem.UpdateAt<ParkingLotGassenvorbauWerkzeug>(SystemUpdatePhase.ToolUpdate);
+            updateSystem.UpdateAt<ParkingLotAbrissWerkzeug>(SystemUpdatePhase.ToolUpdate);
+            updateSystem.UpdateAt<ParkingLotGassenvorbauSystem>(SystemUpdatePhase.UIUpdate);
             updateSystem.UpdateAt<ParkingLotBestandsTauschWerkzeug>(SystemUpdatePhase.ToolUpdate);
             updateSystem.UpdateAt<ParkingLotBestandsTauschSystem>(SystemUpdatePhase.UIUpdate);
+            // Sync-Schritt 13: feste Flaechendefinitionen wie die Flaechenrettung
+            // (LegeNeuAn) - in PrefabUpdate, also vor Modification1, wo
+            // GenerateAreasSystem sie im selben Bild liest.
+            updateSystem.UpdateAt<ParkingLotFlaechenSyncSystem>(SystemUpdatePhase.PrefabUpdate);
             updateSystem.UpdateAfter<ParkingLotExklusivesBildSystem, ParkingLotHintergrundSystem>(SystemUpdatePhase.ToolUpdate);
             updateSystem.UpdateAfter<ParkingLotDefinitionsendeSystem, Game.Tools.ToolReadyBarrier>(SystemUpdatePhase.PostTool);
+            // Vor der Loeschkaskade: der leere Netzerhalt-Anker eines
+            // abgerissenen Lots faellt im selben Bild mit (29.10.2026).
+            updateSystem.UpdateBefore<ParkingLotAnkerabrissSystem, Game.Objects.SubElementDeleteSystem>(SystemUpdatePhase.PostTool);
             updateSystem.UpdateBefore<ParkingLotDauerkursSystem, Game.Tools.GenerateNodesSystem>(SystemUpdatePhase.Modification1);
             updateSystem.UpdateAt<ParkingLotAutoVersorgungApplySystem>(SystemUpdatePhase.PostTool);
+            updateSystem.UpdateAt<ParkingLotErzeugungsSystem>(SystemUpdatePhase.ModificationEnd);
+            updateSystem.UpdateAt<ParkingLotMusterSystem>(SystemUpdatePhase.ModificationEnd);
+            updateSystem.UpdateBefore<ParkingLotMusterSpeicherschutzSystem, Game.Serialization.SerializerSystem>(SystemUpdatePhase.Serialize);
+            updateSystem.UpdateBefore<ParkingLotMusterobjektPrefabSystem, Game.Prefabs.PrefabInitializeSystem>(SystemUpdatePhase.PrefabUpdate);
             // Laeuft unabhaengig vom aktiven Werkzeug: der Nutzer schliesst
             // es nach dem Bau, um Zoning zu malen und Haeuser zu setzen.
             updateSystem.UpdateAt<ParkingLotSurfaceWatchSystem>(
@@ -492,6 +547,10 @@ namespace ParkingLotTool
             // Phase, in der CS2 selbst zeichnet.
             updateSystem.UpdateAt<ParkingLotFlaechennetzSystem>(
                 SystemUpdatePhase.Rendering);
+            // Infoansicht "Roads" (Issue #14): Farbindex am Lot VOR der
+            // Flaechenfaerbung setzen, die ihn ueber die Besitzerkette liest.
+            updateSystem.UpdateBefore<ParkingLotInfoansichtSystem,
+                Game.Rendering.AreaColorSystem>(SystemUpdatePhase.Rendering);
             // Direkt HINTER `ParkingLaneDataSystem`, das in derselben Phase
             // laeuft (Game.Common.SystemOrder Zeile 251) und den Komfortwert
             // unserer Parkspuren bei jedem Nachrechnen auf 0 setzt, weil unser

@@ -58,7 +58,7 @@ namespace ParkingLotTool.Tools
         private void AktualisiereTeilflaechen()
         {
             _teilflaechen.Clear();
-            if (!_closed || _points.Count < 3) return;
+            if (!_closed || _points.Count < 3) { _uiSystem?.SetTeilflaechenzahl(0); return; }
 
             var site = new double2[_points.Count];
             for (var i = 0; i < _points.Count; i++)
@@ -66,9 +66,13 @@ namespace ParkingLotTool.Tools
 
             // Handschnitte schlagen die Automatik - vollstaendig. Siehe
             // ParkingLotTrennmodus.
-            var teile = _trennschnitte.Count != 0
+            // Ohne Schnitt ist der ganze Umriss EINE Flaeche - dieselbe Regel
+            // wie im Kern (PlaneTeilflaechen). Die Automatik ist raus.
+            // Bei ausgeschaltetem Ausrichten wirkt keine Teilung (gemerkt
+            // bleibt sie trotzdem) - der Teilmodus selbst zeigt sie immer.
+            var teile = TeilungWirkt || TrennmodusAktiv
                 ? ParkingGeometry.TeilflaechenAusSchnitten(site, _trennschnitte)
-                : ParkingGeometry.Teilflaechen(site);
+                : new[] { site };
             foreach (var teil in teile)
             {
                 if (teil == null || teil.Length < 3) continue;
@@ -90,11 +94,46 @@ namespace ParkingLotTool.Tools
                     Umriss = umriss,
                     Min = min,
                     Max = max,
-                    // Der Schwerpunkt der Ecken liegt bei konvexen Teilen
-                    // immer innen - und konvex sind sie nach der Zerlegung.
-                    Anker = summe / teil.Length,
+                    Anker = InnererPunkt(umriss, summe / teil.Length),
                 });
             }
+            _uiSystem?.SetTeilflaechenzahl(TeilungWirkt ? _teilflaechen.Count : 0);
+        }
+
+        /**
+         * EIN PUNKT, DER SICHER INNEN LIEGT.
+         *
+         * Der Eckenschwerpunkt reichte, solange die Automatik nur konvexe
+         * Teile lieferte. Handschnitte und der ganze Umriss koennen konkav
+         * sein - dann liegt der Schwerpunkt womoeglich draussen, und die
+         * Zuweisung faende ihre Flaeche nicht wieder (der Kern sucht sie mit
+         * "Anker liegt in der Flaeche"). Rueckfall: der Mittelpunkt einer
+         * Diagonale von einer Ecke aus, die innen verlaeuft.
+         */
+        private static float2 InnererPunkt(float2[] umriss, float2 schwerpunkt)
+        {
+            if (PunktInnen(umriss, schwerpunkt)) return schwerpunkt;
+            for (var i = 0; i < umriss.Length; i++)
+                for (var j = i + 2; j < umriss.Length; j++)
+                {
+                    var mitte = (umriss[i] + umriss[j]) * 0.5f;
+                    if (PunktInnen(umriss, mitte)) return mitte;
+                }
+            return schwerpunkt;
+        }
+
+        private static bool PunktInnen(float2[] umriss, float2 p)
+        {
+            var innen = false;
+            for (int i = 0, j = umriss.Length - 1; i < umriss.Length; j = i++)
+            {
+                var a = umriss[i];
+                var b = umriss[j];
+                if ((a.y > p.y) != (b.y > p.y)
+                    && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)
+                    innen = !innen;
+            }
+            return innen;
         }
 
         /**
@@ -107,6 +146,36 @@ namespace ParkingLotTool.Tools
          */
         internal static bool GleicherAnker(float2 a, float2 b)
             => math.distancesq(a, b) < 0.01f;
+
+        /**
+         * Die Zuweisung, die der Kern fuer Teilflaeche `teil` nimmt; -1 fuer
+         * keine. Dieselbe Funktion wie im Kern (`ZuweisungFuerTeil`) -
+         * sonst ersetzt das Werkzeug eine andere Zuweisung als die, die wirkt.
+         */
+        internal int ZuweisungFuer(int teil)
+        {
+            if (teil < 0 || teil >= _teilflaechen.Count) return -1;
+            var umriss = _teilflaechen[teil].Umriss;
+            var polygon = new double2[umriss.Length];
+            for (var i = 0; i < umriss.Length; i++)
+                polygon[i] = new double2(umriss[i].x, umriss[i].y);
+            var anker = new double2[_ausrichtungen.Count];
+            for (var k = 0; k < _ausrichtungen.Count; k++)
+                anker[k] = new double2(_ausrichtungen[k].Anker.x, _ausrichtungen[k].Anker.y);
+            return ParkingGeometry.ZuweisungFuerTeil(polygon, anker);
+        }
+
+        /** Liegt dieser Anker in Teilflaeche `teil`? Dieselbe Regel. */
+        internal bool AnkerIn(int teil, float2 anker)
+        {
+            if (teil < 0 || teil >= _teilflaechen.Count) return false;
+            var umriss = _teilflaechen[teil].Umriss;
+            var polygon = new double2[umriss.Length];
+            for (var i = 0; i < umriss.Length; i++)
+                polygon[i] = new double2(umriss[i].x, umriss[i].y);
+            return ParkingGeometry.ZuweisungFuerTeil(polygon,
+                new[] { new double2(anker.x, anker.y) }) == 0;
+        }
 
         private readonly List<bool> _teilflaecheZugewiesen = new List<bool>();
 
@@ -122,17 +191,7 @@ namespace ParkingLotTool.Tools
         {
             _teilflaecheZugewiesen.Clear();
             for (var i = 0; i < _teilflaechen.Count; i++)
-            {
-                var treffer = false;
-                for (var k = 0; k < _ausrichtungen.Count; k++)
-                    if (GleicherAnker(_ausrichtungen[k].Anker,
-                        _teilflaechen[i].Anker))
-                    {
-                        treffer = true;
-                        break;
-                    }
-                _teilflaecheZugewiesen.Add(treffer);
-            }
+                _teilflaecheZugewiesen.Add(ZuweisungFuer(i) >= 0);
             return _teilflaecheZugewiesen;
         }
 

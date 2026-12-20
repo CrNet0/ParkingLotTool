@@ -715,6 +715,8 @@ namespace ParkingLotTool.Geometry.Zellen
                 var fuellRechts = Math.Min(r - rest, p.Rechts - rest);
                 var vonK = (int)Math.Ceiling((fuellLinks - anker) / schritt);
                 var bisK = (int)Math.Floor((fuellRechts - anker) / schritt);
+                // Querstrassen aus: nur die notwendige Verbindung oben, kein Raster.
+                if (!e.QuerstrassenAn) bisK = vonK - 1;
                 for (var k = vonK; k <= bisK; k++)
                 {
                     var xx = anker + k * schritt;
@@ -828,7 +830,7 @@ namespace ParkingLotTool.Geometry.Zellen
                 // Der Fang an Kante 3 hat Projektion 0,625: eine rechtwinklige
                 // Stirn lag 1,171 m ausserhalb. Die bereits vom Zufahrtsbauer
                 // berechnete Kantenbreite haelt beide Stirnecken auf der Kontur.
-                if (Frei(anschluss, areal, zoning)) p.Zufahrten.Add(anschluss);
+                if (ZufahrtFrei(anschluss, areal, zoning)) p.Zufahrten.Add(anschluss);
                 else p.Warnungen.Add("Randstraßen aus: Zufahrt " + z.Nummer + " trifft ein Hindernis.");
             }
             PlaneEndwegeNebenZufahrtsgassen();
@@ -954,6 +956,24 @@ namespace ParkingLotTool.Geometry.Zellen
         internal IEnumerable<Weg> Korridore => Gassen.Concat(Fusswege).Concat(Zufahrten)
             .Concat(Querwege.Select(q => new Weg { A = q.Anfang, B = q.Ende,
                 Breite = q.Querstrasse.Ende - q.Querstrasse.Anfang }));
+
+        /**
+         * DIE Y-WERTE, DIE ALS BANDGRENZE QUER DURCH DIE GANZE FLAECHE LAUFEN.
+         *
+         * Bis 2026-10-08 waren das die Ecken ALLER Korridore. Bei einer
+         * waagrechten Gasse oder einem senkrechten Querweg liegen die ohnehin
+         * auf Bandgrenzen. Ein SCHRAEGER Endweg hat aber beliebige Ecken - und
+         * jede wurde zu einer Linie ueber die ganze Breite. Gemessen am
+         * geteilten Rechteck ohne Randstrasse (Teil um 60 Grad): eine Ecke lag
+         * 9,9 cm neben der Grenze des Buchtenbands, und es entstanden zwei
+         * 10 cm breite Grasstreifen ueber 100 m, die CS2 nicht bauen kann
+         * (20,6 m2 nackter Boden). Die Kanten eines schraegen Wegs schneidet
+         * der Bau ohnehin schon als eigene Linien (`Zufahrtskante`); die
+         * Bandlinien braucht er dafuer nicht.
+         */
+        internal IEnumerable<double> Bandgrenzen => Korridore
+            .Where(w => Math.Abs(w.B.Y - w.A.Y) < 1e-6 || Math.Abs(w.B.X - w.A.X) < 1e-6)
+            .SelectMany(w => w.Ecken).Select(v => v.Y);
 
         internal bool BuchtFrei(Punkt[] ecken, double gassenY)
         {

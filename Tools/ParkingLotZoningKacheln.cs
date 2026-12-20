@@ -280,9 +280,14 @@ namespace ParkingLotTool.Tools
                 if (!ZoningModus) return null;
 
                 var f = ZoningVorschau;
+                // Ueber die Kante hinaus gezogen: sagen, wo das Feld stehen bleibt.
+                if (f != null && _zoningZugVersuch != null)
+                    return T("zoningGeist.zugStopp", ("breite", f.Spalten), ("tiefe", f.Reihen));
                 if (f == null && _zoningHover >= 0
                     && _zoningHover < _zoningflaechen.Count)
                     f = _zoningflaechen[_zoningHover];
+                // Vor der gewaehlten Flaeche: was am Zeiger entstehen wuerde.
+                if (f == null && ZoningGeistSichtbar) return ZoningGeistText();
                 if (f == null && ZoningAuswahl >= 0
                     && ZoningAuswahl < _zoningflaechen.Count)
                     f = _zoningflaechen[ZoningAuswahl];
@@ -480,7 +485,11 @@ namespace ParkingLotTool.Tools
             stand += "|" + subNet + "|" + fremd;
             if (stand == _zoningseitenStand) return;
             _zoningseitenStand = stand;
-            if (grund == null)
+            if (grund == "kein Lot")
+                // Neuer Entwurf: es gibt noch keine gebaute Kante, die Panelwahl
+                // gilt zu Recht. Als Warnung stand das bei jedem Oeffnen im Log.
+                Mod.log.Info("PLT-Zoningseiten: kein gebauter Parkplatz in Arbeit - es gilt die Panelwahl.");
+            else if (grund == null)
                 Mod.log.Info("PLT-Zoningseiten GELESEN: " + gefunden
                     + " gebaute Zoningkante(n) im Traeger (SubNet " + subNet
                     + ", davon " + fremd + " fremde). Die Seiten kommen aus "

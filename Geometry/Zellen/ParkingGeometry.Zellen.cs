@@ -9,7 +9,7 @@ namespace ParkingLotTool.Geometry
 {
     public static partial class ParkingGeometry
     {
-        private const double ZellenEingangsgitter = 0.001;
+        internal const double ZellenEingangsgitter = 0.001;
 
         private sealed class ZellenEingabe
         {
@@ -56,7 +56,8 @@ namespace ParkingLotTool.Geometry
             internal Punkt Punkt { get; set; }
         }
 
-        private static ParkingLayout BuildZellen(float2[] site, LayoutSettings settings)
+        private static ParkingLayout BuildZellen(float2[] site, LayoutSettings settings,
+            VorschauVorbereitung vorbereitung = null)
         {
             /*
              * MEHR ALS EIN TEIL: JEDES WIRD EIN EIGENER PARKPLATZ.
@@ -101,11 +102,11 @@ namespace ParkingLotTool.Geometry
              * Weg ist gemessen und beschrieben, und die Entscheidung dagegen
              * ist eine Gestaltungsfrage, keine Sackgasse.
              */
-            return BuildZellenEinzeln(site, settings);
+            return BuildZellenEinzeln(site, settings, vorbereitung);
         }
 
         private static ParkingLayout BuildZellenEinzeln(
-            float2[] site, LayoutSettings settings)
+            float2[] site, LayoutSettings settings, VorschauVorbereitung vorbereitung = null)
         {
             var eingabe = ZellenNormalisiereEingabe(site, settings);
             var quellpolygon = eingabe.Normalisiert
@@ -184,13 +185,18 @@ namespace ParkingLotTool.Geometry
                     VerschiedeneAchsen(plan.Winkel, globalerWinkel));
             var zelleneinstellungen = new Zelleneinstellungen
             {
+                Kurvenlaeufe = ZellenKurvenlaeufe(site, settings),
                 Randabstand = settings.Es,
                 Fahrgassenbreite = settings.Ai,
                 Querstrassenbreite = settings.Cw,
                 Buchttiefe = settings.Sl,
                 Buchtbreite = settings.Sw,
                 Gruenstreifenbreite = settings.Md,
-                Querstrassenabstand = settings.Cr,
+                // Schalter "Cross roads" aus (2026-10-11): der Bauzettel traegt Cr
+                // NEGATIV, der Betrag bleibt fuer das Wiedereinschalten. Kein
+                // eigenes Feld - kein neues Speicherformat.
+                Querstrassenabstand = System.Math.Abs(settings.Cr),
+                QuerstrassenAn = settings.Cr > 0,
                 Querstrassenkappen = settings.Qk,
                 Randstrassen = settings.Randstrassen,
                 // `edge` ist genau der im Versuch gemessene Rahmen aus der
@@ -227,7 +233,8 @@ namespace ParkingLotTool.Geometry
                         Reihen = f.Reihen,
                         Winkel = f.Winkel,
                         Rand = f.Rand,
-                        Aussen = f.Aussentiefen,
+                        Aussen = f.AussenWirksam ?? f.Aussentiefen,
+                        Kuerzung = f.AussenKuerzung,
                     })
                     .ToArray(),
                 /*
@@ -264,7 +271,7 @@ namespace ParkingLotTool.Geometry
             };
             var form = new Formdefinition("Mod-Polygon", eingabe.Normalisiert);
             var bau = Layoutbauer.Baue(
-                form, zelleneinstellungen, eingabe.Zufahrten);
+                form, zelleneinstellungen, eingabe.Zufahrten, vorbereitung);
             var layout = ZellenZuLayout(bau, settings);
             SetzeTeilflaechenStatistik(
                 layout, quellpolygon, settings, teilplan);
@@ -341,6 +348,17 @@ namespace ParkingLotTool.Geometry
                         nameof(settings));
                 var kante = entrance.Edge;
                 var along = entrance.Along;
+                var rasterlaenge = Geometrie.Laenge(
+                    original[(kante + 1) % original.Count] - original[kante]);
+                if (along > rasterlaenge)
+                {
+                    // Nur das EXAKTE Welt-Kantenende abbilden, keine Toleranz.
+                    // Das 1-mm-Raster kann die Kante verkuerzen (R15: 0,52 mm).
+                    var aWelt = site[kante]; var bWelt = site[(kante + 1) % original.Count];
+                    var delta = new Punkt((double)bWelt.x - aWelt.x, (double)bWelt.y - aWelt.y);
+                    if (along == Geometrie.Laenge(delta) || along == math.distance(aWelt, bWelt))
+                        along = rasterlaenge;
+                }
                 var eckenanfang = string.Equals(
                     entrance.Corner, "start", StringComparison.Ordinal)
                     ? (bool?)true
@@ -353,7 +371,7 @@ namespace ParkingLotTool.Geometry
                     var laenge = Geometrie.Laenge(b - a);
                     kante = Geometrie.Mod(
                         original.Count - 2 - entrance.Edge, original.Count);
-                    along = laenge - entrance.Along;
+                    along = laenge - along;
                     if (eckenanfang.HasValue) eckenanfang = !eckenanfang.Value;
                 }
 
@@ -428,24 +446,76 @@ namespace ParkingLotTool.Geometry
              * Alles landet in `AsphaltSurface`; welches der beiden Prefabs der
              * Bau daraus macht, ist gleich, sie sind ja dasselbe.
              */
-            var gras = bau.Flaechen
+            // Das Bauland liegt in Weltkoordinaten; die Wege rechnen im
+            // Wurzelrahmen. Einmal umlegen, wie im Layout auch.
+            var baulandLokal = (settings.Zoningflaechen
+                    ?? Array.Empty<ParkingGeometry.Zoningflaeche>())
+                .Where(f => f != null && f.Spalten > 0 && f.Reihen > 0)
+                .Select(f =>
+                {
+                    // Winkel abziehen statt zurueckrechnen - dieselbe Regel
+                    // wie im Layout. Ueber zwei umgerechnete Eckpunkte
+                    // waechst der Fehler mit der Kantenlaenge, und das
+                    // Zonenraster von CS2 verzeiht keine Winkelreste.
+                    var rahmenwinkel = Math.Atan2(
+                        bau.Rahmen.XAchse.Y, bau.Rahmen.XAchse.X)
+                        * 180.0 / Math.PI;
+                    return new Zoningvorgabe
+                    {
+                        Ecke = bau.Rahmen.NachLokal(
+                            new Punkt(f.Ecke.x, f.Ecke.y)),
+                        Spalten = f.Spalten,
+                        Reihen = f.Reihen,
+                        Winkel = f.Winkel - rahmenwinkel,
+                        Rand = f.Rand,
+                        Aussen = f.AussenWirksam ?? f.Aussentiefen,
+                        Kuerzung = f.AussenKuerzung,
+                    };
+                })
+                .ToArray();
+            // Die Randzoning-Linien einmal in den Rahmen des Kerns, wie die
+            // Baulandflaechen eine Zeile darueber.
+            var randzoningLokal = (settings.Randzoning
+                    ?? Array.Empty<RandzoningLinie>())
+                .Where(l => l != null)
+                .Select(l => (
+                    A: bau.Rahmen.NachLokal(new Punkt(l.A.x, l.A.y)),
+                    B: bau.Rahmen.NachLokal(new Punkt(l.B.x, l.B.y))))
+                .ToArray();
+            var strassen = ZellenStrassen(bau, baulandLokal, randzoningLokal,
+                settings.Ai, settings.Cw);
+            var netz = ZellenNetzfassung(strassen, bau.Rahmen,
+                bau.Kurvenrand == null || !bau.Randstrassen
+                    ? null : new HashSet<Punkt>(bau.Randstrassenmittellinie));
+            var materialbau = ZellenStrassenbelag(bau, netz, settings);
+            var kurvenmaterial = ZellenKurvenmaterial(materialbau);
+            var gras = materialbau.Flaechen
                 .Where(flaeche => flaeche.Material == ZellMaterial.Gruen)
                 .Select(flaeche => ZellenRing(bau.Rahmen, flaeche.Aussenring))
                 .ToArray();
-            var asphalt = bau.Flaechen
+            var asphalt = materialbau.Flaechen
                 .Where(flaeche => flaeche.Material == ZellMaterial.Asphalt)
-                .Select(flaeche => ZellenRing(bau.Rahmen, flaeche.Aussenring))
+                .Select(flaeche => kurvenmaterial.TryGetValue(flaeche.Id, out var rechteck)
+                    ? rechteck : ZellenRing(bau.Rahmen, flaeche.Aussenring))
                 .ToArray();
-            var zoningflaechen = bau.Flaechen
+            var zoningflaechen = materialbau.Flaechen
                 .Where(flaeche => flaeche.Material == ZellMaterial.Zoning)
                 .Select(flaeche => ZellenRing(bau.Rahmen, flaeche.Aussenring))
                 .ToArray();
             // Eigene Liste, weil der Korridor ein anderes Prefab braucht:
             // eine Flaeche mit Ebenenmaske Terrain ist auf einer Strasse
             // unsichtbar, auch auf einer unsichtbaren.
-            var zoningstrassen = bau.Flaechen
+            var zoningstrassen = materialbau.Flaechen
                 .Where(flaeche => flaeche.Material == ZellMaterial.Zoningstrasse)
                 .Select(flaeche => ZellenRing(bau.Rahmen, flaeche.Aussenring))
+                .ToArray();
+
+            var strassenbelag = materialbau.Flaechen
+                .Where(flaeche => flaeche.Material == ZellMaterial.Strassenbelag)
+                .Select(flaeche => ZellenRing(bau.Rahmen, flaeche.Aussenring))
+                .ToArray();
+            var fahrbahn = materialbau.Fahrbahnringe
+                .Select(ring => ZellenRing(bau.Rahmen, ring))
                 .ToArray();
 
             /*
@@ -468,6 +538,10 @@ namespace ParkingLotTool.Geometry
             // Ringe, die CS2 NEHMEN wuerde und die wir trotzdem weglassen,
             // weil sie Haarrisse sind. Getrennt gezaehlt - siehe die Meldung.
             var haarrisse = new List<float2[]>();
+            strassenbelag = PlaneZellenCs2Flaechen(
+                strassenbelag, true, unbaubareRinge);
+            fahrbahn = PlaneZellenCs2Flaechen(
+                fahrbahn, true, unbaubareRinge);
             zoningflaechen = PlaneZellenCs2Flaechen(
                 zoningflaechen, true, unbaubareRinge);
             zoningstrassen = PlaneZellenCs2Flaechen(
@@ -508,10 +582,18 @@ namespace ParkingLotTool.Geometry
              * es war - der Paritaetslauf belegt das.
              */
             var entwirreBelag = !settings.Randstrassen;
-            var grasNachRolle = PlaneZellenCs2Flaechen(
-                gras, entwirreBelag, unbaubareRinge, entwirreBelag, haarrisse);
-            var asphaltNachRolle = PlaneZellenCs2Flaechen(
-                asphalt, entwirreBelag, unbaubareRinge, entwirreBelag, haarrisse);
+            if (bau.Kurvenrand != null && settings.Randstrassen)
+            {
+                // Naht zwischen Gasse und Randstrasse gerade statt Haarriss (KURVEN-15).
+                asphalt = GlaetteNaehte(asphalt, gras);
+                gras = GlaetteNaehte(gras, asphalt);
+            }
+            var grasNachRolle = bau.Kurvenrand != null && settings.Randstrassen
+                ? Kurvenflaechen(gras, unbaubareRinge, haarrisse)
+                : PlaneZellenCs2Flaechen(gras, entwirreBelag, unbaubareRinge, entwirreBelag, haarrisse);
+            var asphaltNachRolle = bau.Kurvenrand != null && settings.Randstrassen
+                ? Kurvenflaechen(asphalt, unbaubareRinge, haarrisse)
+                : PlaneZellenCs2Flaechen(asphalt, entwirreBelag, unbaubareRinge, entwirreBelag, haarrisse);
             gras = grasNachRolle;
             asphalt = asphaltNachRolle;
 
@@ -529,7 +611,17 @@ namespace ParkingLotTool.Geometry
              * Gelesen werden nur Bay, BayKind, EntranceLine und settings.Sw -
              * alle uebrigen WorkLayout-Felder bleiben leer.
              */
-            if (settings.EineFlaeche)
+            if (settings.EineFlaeche && strassenbelag.Length > 0)
+            {
+                // Nur die sichtbare Ausgabe zusammenfassen. Rollenflaechen
+                // und Green bleiben fuer Pflanzen und Vorschau erhalten.
+                asphalt = Strassenbelagplan.Einheitsbelag(materialbau)
+                    .Where(f => f.Material == ZellMaterial.Asphalt)
+                    .Select(f => ZellenRing(bau.Rahmen, f.Aussenring)).ToArray();
+                gras = Array.Empty<float2[]>();
+                asphalt = PlaneZellenCs2Flaechen(asphalt, entwirreBelag, unbaubareRinge, entwirreBelag);
+            }
+            if (settings.EineFlaeche && strassenbelag.Length == 0)
             {
                 // Das gezeichnete Areal IST der Umriss des Belags - die Zellen
                 // decken es vollstaendig ab, bis hinaus zum Randband. Es gibt
@@ -546,43 +638,6 @@ namespace ParkingLotTool.Geometry
                     asphalt, entwirreBelag, unbaubareRinge, entwirreBelag);
             }
 
-            // Das Bauland liegt in Weltkoordinaten; die Wege rechnen im
-            // Wurzelrahmen. Einmal umlegen, wie im Layout auch.
-            var baulandLokal = (settings.Zoningflaechen
-                    ?? Array.Empty<ParkingGeometry.Zoningflaeche>())
-                .Where(f => f != null && f.Spalten > 0 && f.Reihen > 0)
-                .Select(f =>
-                {
-                    // Winkel abziehen statt zurueckrechnen - dieselbe Regel
-                    // wie im Layout. Ueber zwei umgerechnete Eckpunkte
-                    // waechst der Fehler mit der Kantenlaenge, und das
-                    // Zonenraster von CS2 verzeiht keine Winkelreste.
-                    var rahmenwinkel = Math.Atan2(
-                        bau.Rahmen.XAchse.Y, bau.Rahmen.XAchse.X)
-                        * 180.0 / Math.PI;
-                    return new Zoningvorgabe
-                    {
-                        Ecke = bau.Rahmen.NachLokal(
-                            new Punkt(f.Ecke.x, f.Ecke.y)),
-                        Spalten = f.Spalten,
-                        Reihen = f.Reihen,
-                        Winkel = f.Winkel - rahmenwinkel,
-                        Rand = f.Rand,
-                        Aussen = f.Aussentiefen,
-                    };
-                })
-                .ToArray();
-            // Die Randzoning-Linien einmal in den Rahmen des Kerns, wie die
-            // Baulandflaechen eine Zeile darueber.
-            var randzoningLokal = (settings.Randzoning
-                    ?? Array.Empty<RandzoningLinie>())
-                .Where(l => l != null)
-                .Select(l => (
-                    A: bau.Rahmen.NachLokal(new Punkt(l.A.x, l.A.y)),
-                    B: bau.Rahmen.NachLokal(new Punkt(l.B.x, l.B.y))))
-                .ToArray();
-            var strassen = ZellenStrassen(bau, baulandLokal, randzoningLokal,
-                settings.Ai, settings.Cw);
             var rollen = new WorkLayout();
             rollen.Bay.AddRange(buchten.Select(bucht =>
                 bucht.Select(punkt => new double2(punkt.x, punkt.y)).ToArray()));
@@ -627,7 +682,14 @@ namespace ParkingLotTool.Geometry
                     Gesetzt = zufahrt.Gesetzt,
                 });
             }
+            var kurvenbuchten = ZellenEntnehmeKurvenbuchten(bau, buchtgruppen, rollen);
             AssignBayRoles(rollen, settings);
+            foreach (var bucht in kurvenbuchten)
+            {
+                rollen.Bay.Add(bucht);
+                rollen.BayKind.Add(BayKind.Perimeter);
+                rollen.BayRole.Add(BayRole.Normal);
+            }
             buchten = rollen.Bay
                 .Select(bucht => bucht
                     .Select(punkt => new float2((float)punkt.x, (float)punkt.y))
@@ -639,7 +701,6 @@ namespace ParkingLotTool.Geometry
             var gassen = strassen.Where(strasse => strasse.Kind == "aisle").ToList();
             var quer = strassen.Where(strasse => strasse.Kind == "cross").ToList();
             var zufahrten = strassen.Where(strasse => strasse.Kind == "entrance").ToList();
-            var netz = ZellenNetzfassung(strassen);
             var winkel = Math.Atan2(bau.Rahmen.XAchse.Y, bau.Rahmen.XAchse.X)
                 * 180 / Math.PI;
             winkel = ((winkel % 180) + 180) % 180;
@@ -653,6 +714,8 @@ namespace ParkingLotTool.Geometry
             };
             if (bau.Ringlos != null) warnungen.AddRange(bau.Ringlos.Warnungen);
             warnungen.AddRange(bau.Schnittwarnungen);
+            if (!ReferenceEquals(materialbau, bau))
+                warnungen.AddRange(materialbau.Schnittwarnungen);
             /*
              * Weggelassene Ringe gehoeren in den Bauzettel, nicht ins
              * Schweigen. Die Flaechensumme sagt sofort, ob es kosmetisch ist
@@ -682,6 +745,14 @@ namespace ParkingLotTool.Geometry
             {
                 var summe = 0.0;
                 foreach (var ring in haarrisse) summe += Math.Abs(RingFlaeche(ring));
+                // Wie die unbaubaren Ringe: die Form gehoert ins Live-Log.
+                if (LiveAn)
+                    foreach (var ring in haarrisse)
+                        Live("  haarriss ring | " + ring.Length + " ecken | "
+                            + Math.Abs(RingFlaeche(ring)).ToString("F2") + " m2 | "
+                            + string.Join(" ", ring.Select(q => q.x.ToString("F3",
+                                System.Globalization.CultureInfo.InvariantCulture) + ","
+                                + q.y.ToString("F3", System.Globalization.CultureInfo.InvariantCulture))));
                 warnungen.Add(
                     $"Cell engine: {haarrisse.Count} hairline ring(s) with "
                     + $"{summe:F2} m2 left out - CS2 would have taken them, but "
@@ -719,7 +790,7 @@ namespace ParkingLotTool.Geometry
               *
               * Nutzerentscheidung am 2026-08-25: drinlassen, aber melden.
               */
-            var trennung = bau.Lochtrennung;
+            var trennung = materialbau.Lochtrennung;
             if (trennung != null && trennung.Trennnaehte != null
                 && trennung.Trennnaehte.Count != 0)
                 warnungen.Add(
@@ -814,10 +885,11 @@ namespace ParkingLotTool.Geometry
             }
             var entranceQuads = entranceQuadListe.ToArray();
             var greenQuads = ZellenVorschauQuads(
-                bau, zelle => zelle.Material == ZellMaterial.Gruen, true, false);
+                materialbau, zelle => zelle.Material == ZellMaterial.Gruen, true, false);
             return new ParkingLayout
             {
                 Bay = buchten,
+                KurvenRandreihen = ZellenKurvenreihen(bau, buchtgruppen, buchten.Length),
                 BayKind = buchtarten,
                 BayRole = rollen.BayRole.ToArray(),
                 ElectricPair = rollen.ElectricPair.ToArray(),
@@ -831,6 +903,8 @@ namespace ParkingLotTool.Geometry
                 AsphaltSurface = asphalt,
                 ZoningSurface = zoningflaechen,
                 ZoningRoadSurface = zoningstrassen,
+                StrassenbelagSurface = strassenbelag,
+                FahrbahnSurface = fahrbahn,
                 GrassSurfaceByRole = settings.EineFlaeche
                     ? grasNachRolle : null,
                 AsphaltSurfaceByRole = settings.EineFlaeche
@@ -1307,6 +1381,18 @@ namespace ParkingLotTool.Geometry
                         ZoningSchneidetWeg(rest.A, rest.B, bauland,
                             ausserhalb, 0.0);
                     reste = ausserhalb;
+                    // Das aeussere Bauland ist kein Anschluss zur Ringachse.
+                    //
+                    // Randstrasse und Zufahrt bleiben (Nutzer 21.10.): ragt ein
+                    // Band bis an sie heran, setzt CS2 die Reihen dahinter
+                    // nicht, und die Vorschau zeigt sie gelb mit X - "diese
+                    // Tiles werden nicht gebaut, weil kein Platz". Das Band
+                    // schneidet dem Parkplatz nicht seine Erschliessung weg.
+                    if (!string.Equals(kind, "perimeter", StringComparison.Ordinal)
+                        && !string.Equals(kind, "entrance", StringComparison.Ordinal))
+                        foreach (var z in bauland)
+                        foreach (var band in z.Aussenbauland())
+                            reste = ZoningOhneRechteck(reste, band);
                 }
 
                 /*
@@ -1432,7 +1518,7 @@ namespace ParkingLotTool.Geometry
             {
                 var vorher = ausgabe.Count;
                 Fuege("entrance", zufahrt.Start,
-                    ZellenStrahlTrifftRing(zufahrt.Start,
+                    zufahrt.Netzziel ?? ZellenStrahlTrifftRing(zufahrt.Start,
                         zufahrt.Innennormale, bau.Randstrassenmittellinie));
                 for (var i = vorher; i < ausgabe.Count; i++)
                 {
@@ -1670,7 +1756,8 @@ namespace ParkingLotTool.Geometry
         }
 
         private static List<ZellenStrasse> ZellenNetzfassung(
-            IReadOnlyList<ZellenStrasse> strassen)
+            IReadOnlyList<ZellenStrasse> strassen, Rahmen rahmen,
+            ISet<Punkt> festeEcken = null)
         {
             var schnitte = strassen.Select(strasse => new List<ZellenSchnitt>
             {
@@ -1739,7 +1826,8 @@ namespace ParkingLotTool.Geometry
                     });
                 }
             }
-            return ZellenVerschmelzeNaheKnoten(ausgabe);
+            var knoten = ZellenVerschmelzeNaheKnoten(ausgabe, festeEcken);
+            return ZellenBindeNetzknoten(knoten, rahmen, festeEcken);
         }
 
         /**
@@ -1748,8 +1836,9 @@ namespace ParkingLotTool.Geometry
          * Nutzerbefund vom 2026-08-21 an der Spurenansicht: an der Einfahrt
          * ging es nur in eine Richtung. Der Abzug zeigte warum - die
          * Randstrasse bestand aus 18,5 / 29,8 / ... Meter langen Stuecken UND
-         * einem von 0,039 m. CS2 verwirft alles unter 0,375 m; genau an dieser
-         * Stelle war der Ring danach durchtrennt.
+         * einem von 0,039 m. Genau dort war der Ring danach durchtrennt.
+         * Die damalige 0,375-m-Positionsbindung bleibt bestehen; die
+         * Kurszulassung von 1 m liegt in ZellenBindeNetzknoten.
          *
          * Die Ursache liegt im Teilen: die Zufahrt trifft den Ring 3,9 cm
          * neben einer Ecke, die das Zellenraster dort ohnehin schon hatte.
@@ -1763,9 +1852,10 @@ namespace ParkingLotTool.Geometry
          * CS2 die ganze Verbindung.
          */
         private static List<ZellenStrasse> ZellenVerschmelzeNaheKnoten(
-            List<ZellenStrasse> stuecke)
+            List<ZellenStrasse> stuecke, ISet<Punkt> festeEcken = null)
         {
-            // Dasselbe Mass, mit dem CS2 selbst aussortiert.
+            // Bisherige Positionsbindung erhalten. Die baubare Kurslaenge
+            // prueft die Netzfassung anschliessend an verbundenen Knoten.
             const double Mindestlaenge = 0.375;
 
             var wichtigkeit = new Dictionary<Punkt, HashSet<string>>();
@@ -1782,8 +1872,12 @@ namespace ParkingLotTool.Geometry
             }
 
             // Wichtigste zuerst: sie werden Vertreter, die anderen wandern.
+            // Die Kurvenbuchten wurden gegen diese Achse konstruiert.
+            // Ein naher Gassenanschluss trifft ihre Ecke, statt die Ecke
+            // um Zentimeter in die volle Bucht zu verschieben.
             var geordnet = wichtigkeit.Keys
-                .OrderByDescending(punkt => wichtigkeit[punkt].Count)
+                .OrderByDescending(punkt => festeEcken?.Contains(punkt) == true)
+                .ThenByDescending(punkt => wichtigkeit[punkt].Count)
                 .ToList();
             var vertreter = new List<Punkt>();
             var zuordnung = new Dictionary<Punkt, Punkt>();
@@ -1829,6 +1923,19 @@ namespace ParkingLotTool.Geometry
         {
             var r = erste.B - erste.A;
             var s = zweite.B - zweite.A;
+            /*
+             * EIN STUECK OHNE LAENGE SCHNEIDET NICHTS.
+             *
+             * Issue #10 (2026-10-09): in einem schmalen Arm klappt eine Kante
+             * der Randstrassenmittellinie auf Laenge null zusammen (Kante i
+             * behaelt ihren Platz, siehe `Innenrand`). Fuer ein solches Stueck
+             * ist das Kreuzprodukt mit JEDEM Vektor null - es galt deshalb
+             * als kollinear mit allem, und sein Punkt wurde auf jede Strecke
+             * projiziert, deren Bereich er traf. Zwei Randstrassenkanten am
+             * anderen Ende des Parkplatzes bekamen so einen Knoten 60 m
+             * neben sich und liefen als Stern quer ueber den Innenhof.
+             */
+            if (Geometrie.Skalar(r, r) < 1e-18 || Geometrie.Skalar(s, s) < 1e-18) return;
             var delta = zweite.A - erste.A;
             var nenner = Geometrie.Kreuz(r, s);
             if (nenner != 0)

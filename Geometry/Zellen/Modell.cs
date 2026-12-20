@@ -76,6 +76,7 @@ namespace ParkingLotTool.Geometry.Zellen
             A = a;
             B = b;
             C = c;
+            _normalenlaenge = Math.Sqrt(a * a + b * b);
             Achse = achse;
             Achsenwert = achsenwert;
             TragendeGeradenId = tragendeGeradenId ?? id;
@@ -94,6 +95,9 @@ namespace ParkingLotTool.Geometry.Zellen
         // konstruktiv bekannte, gemeinsame Gerade ab.
         internal int TragendeGeradenId { get; }
 
+        // Je Gerade konstant, statt je Zellknoten erneut die Wurzel zu ziehen.
+        private readonly double _normalenlaenge;
+
         internal double Seite(Punkt punkt)
         {
             var wert = A * punkt.X + B * punkt.Y - C;
@@ -103,7 +107,7 @@ namespace ParkingLotTool.Geometry.Zellen
             // double-Stelle neben der neuen x=76,2-Rasterlinie; ohne FIT_EPS
             // entstand daraus ein orientierungsloses Femtometer-Polygon statt
             // eines Randtreffers.
-            var normalenlaenge = Math.Sqrt(A * A + B * B);
+            var normalenlaenge = _normalenlaenge;
             return normalenlaenge != 0
                 && Math.Abs(wert) <= 1e-6 * normalenlaenge
                     ? 0
@@ -139,6 +143,10 @@ namespace ParkingLotTool.Geometry.Zellen
         }
 
         internal List<Ecke> Ecken { get; }
+        // Die meisten Schnittanfragen lassen ein Fragment unveraendert.
+        // Dafuer nicht je Anfrage ein neues Ein-Element-Array erzeugen.
+        private Polygon[] _einzeln;
+        internal Polygon[] Einzeln() => _einzeln ?? (_einzeln = new[] { this });
         internal int Anzahl => Ecken.Count;
         internal Knoten Knoten(int index) => Ecken[Geometrie.Mod(index, Anzahl)].Knoten;
         internal Linie Linie(int index) => Ecken[Geometrie.Mod(index, Anzahl)].LinieBisNaechste;
@@ -173,6 +181,7 @@ namespace ParkingLotTool.Geometry.Zellen
          * Liste, weil ein Ring genau ein Prefab hat.
          */
         Zoningstrasse,
+        Strassenbelag,
     }
 
     internal enum Zellart
@@ -242,6 +251,7 @@ namespace ParkingLotTool.Geometry.Zellen
         // lochfreie Umfangsboegen geplant. Die ID ist deren feste Grenze;
         // sie darf bei der gleichmaterialigen Vereinigung nicht verschwinden.
         internal int? Flaechenabschnitt { get; set; }
+        internal bool GemeinsamerBoden { get; set; }
     }
 
     internal readonly struct KantenSchluessel : IEquatable<KantenSchluessel>
@@ -395,6 +405,8 @@ namespace ParkingLotTool.Geometry.Zellen
         internal Punkt Querhalbvektor { get; set; }
         internal Punkt Innennormale { get; set; }
         internal double Tiefe { get; set; }
+        internal Punkt[] Kontur { get; set; }
+        internal Punkt? Netzziel { get; set; }
         internal Linie LinkeKante { get; set; }
         internal Linie RechteKante { get; set; }
     }
@@ -669,6 +681,8 @@ namespace ParkingLotTool.Geometry.Zellen
 
     internal sealed class Randreihenschnitt
     {
+        internal bool EndenGerastert { get; set; } = true;
+        internal Punkt[] Bereich { get; set; }
         internal Linie Linie { get; set; }
         internal Punkt Aussen { get; set; }
         internal Punkt Innen { get; set; }
@@ -849,10 +863,47 @@ namespace ParkingLotTool.Geometry.Zellen
          */
         internal double[] Aussen { get; set; }
 
+        /**
+         * Kuerzung des Bandes an Anfang/Ende jeder Seite in Metern, acht Werte
+         * (siehe `Zoningflaeche.AussenKuerzung`). `null` heisst ungekuerzt.
+         */
+        internal double[] Kuerzung { get; set; }
+
+        internal double KuerzungSeite(int s, bool ende) =>
+            Kuerzung != null && 2 * s + (ende ? 1 : 0) < Kuerzung.Length
+                ? Math.Max(0.0, Kuerzung[2 * s + (ende ? 1 : 0)]) : 0.0;
+
         /** Aussentiefe der Seite `s`, auch wenn `Aussen` fehlt. */
         internal double AussenSeite(int s) =>
             Aussen != null && s >= 0 && s < Aussen.Length
                 ? Math.Max(0.0, Aussen[s]) : 0.0;
+
+        // Je Seite ein konvexes Baulandrechteck. Der Treppenumriss ist
+        // konkav und deshalb kein Hindernis fuer den SAT-Rechtecktest.
+        internal IEnumerable<Punkt[]> Aussenbauland()
+        {
+            if (!HatAussenband) yield break;
+            var ring = Ecken();
+            for (var s = 0; s < 4; s++)
+            {
+                var tiefe = AussenSeite(s);
+                if (tiefe <= 1e-6) continue;
+                var a = ring[s];
+                var b = ring[(s + 1) % 4];
+                var laenge = Geometrie.Laenge(b - a);
+                var u = (b - a) * (1 / laenge);
+                var anfang = KuerzungSeite(s, false);
+                var ende = KuerzungSeite(s, true);
+                if (anfang + ende >= laenge - 1e-6) continue;
+                a += u * anfang;
+                b -= u * ende;
+                var n = new Punkt(u.Y, -u.X);
+                yield return new[]
+                {
+                    a, b, b + n * tiefe, a + n * tiefe,
+                };
+            }
+        }
 
         /** Gibt es ueberhaupt aeusseres Bauland? */
         internal bool HatAussenband =>
@@ -969,8 +1020,16 @@ namespace ParkingLotTool.Geometry.Zellen
                     normale = new Punkt(-normale.X, -normale.Y);
 
                 var aussen = new Punkt(normale.X * tiefe, normale.Y * tiefe);
-                Fuege(new Punkt(a.X + aussen.X, a.Y + aussen.Y));
-                Fuege(new Punkt(b.X + aussen.X, b.Y + aussen.Y));
+                var anfang = KuerzungSeite(s, false);
+                var ende = KuerzungSeite(s, true);
+                if (anfang + ende >= laenge - 1e-6) { Fuege(a); Fuege(b); continue; }
+                var richtung = new Punkt(dx / laenge, dy / laenge);
+                var a2 = new Punkt(a.X + richtung.X * anfang, a.Y + richtung.Y * anfang);
+                var b2 = new Punkt(b.X - richtung.X * ende, b.Y - richtung.Y * ende);
+                Fuege(a2);
+                Fuege(new Punkt(a2.X + aussen.X, a2.Y + aussen.Y));
+                Fuege(new Punkt(b2.X + aussen.X, b2.Y + aussen.Y));
+                Fuege(b2);
                 Fuege(b);
             }
 
@@ -1010,18 +1069,16 @@ namespace ParkingLotTool.Geometry.Zellen
 
             // Seite 0 ist die Kante Ecke -> Ecke+Breite, also v = 0; dann
             // im Uhrzeigersinn weiter. Dieselbe Zuordnung wie in `Umriss`.
-            if (u >= -1e-6 && u <= breite + 1e-6)
-            {
-                if (v <= 1e-6 && v >= -AussenSeite(0) - 1e-6) return true;
-                if (v >= tiefe - 1e-6 && v <= tiefe + AussenSeite(2) + 1e-6)
-                    return true;
-            }
-            if (v >= -1e-6 && v <= tiefe + 1e-6)
-            {
-                if (u >= breite - 1e-6 && u <= breite + AussenSeite(1) + 1e-6)
-                    return true;
-                if (u <= 1e-6 && u >= -AussenSeite(3) - 1e-6) return true;
-            }
+            // Seite 0 laeuft in +u, Seite 1 in +v, Seite 2 in -u, Seite 3
+            // in -v - danach richtet sich, welches Ende gekuerzt ist.
+            if (u >= KuerzungSeite(0, false) - 1e-6 && u <= breite - KuerzungSeite(0, true) + 1e-6
+                && v <= 1e-6 && v >= -AussenSeite(0) - 1e-6) return true;
+            if (u <= breite - KuerzungSeite(2, false) + 1e-6 && u >= KuerzungSeite(2, true) - 1e-6
+                && v >= tiefe - 1e-6 && v <= tiefe + AussenSeite(2) + 1e-6) return true;
+            if (v >= KuerzungSeite(1, false) - 1e-6 && v <= tiefe - KuerzungSeite(1, true) + 1e-6
+                && u >= breite - 1e-6 && u <= breite + AussenSeite(1) + 1e-6) return true;
+            if (v <= tiefe - KuerzungSeite(3, false) + 1e-6 && v >= KuerzungSeite(3, true) - 1e-6
+                && u <= 1e-6 && u >= -AussenSeite(3) - 1e-6) return true;
             return false;
         }
 
@@ -1077,6 +1134,7 @@ namespace ParkingLotTool.Geometry.Zellen
 
     internal sealed class Zelleneinstellungen
     {
+        internal KurvenRandlauf[] Kurvenlaeufe { get; set; } = Array.Empty<KurvenRandlauf>();
         internal double Randabstand { get; set; } = 1.0;
         internal double Fahrgassenbreite { get; set; } = 7.0;
         internal double Buchtbreite { get; set; } = 3.0;
@@ -1097,6 +1155,13 @@ namespace ParkingLotTool.Geometry.Zellen
          * (`Querstrassenabstand`, im Panel "Verbindung alle N Buchten").
          */
         internal bool Querstrassenkappen { get; set; } = true;
+        /**
+         * Schalter "Cross roads" (Nutzer 2026-10-11). Aus: keine Querstrassen im
+         * Raster. Ohne Randstrasse bleibt je Gassenpaar die NOTWENDIGE
+         * Verbindung - sonst waeren Buchten unerreichbar. Getrennt von den
+         * Kappen, siehe oben: genau diese Verwechslung war der alte Fehler.
+         */
+        internal bool QuerstrassenAn { get; set; } = true;
         internal bool Randstrassen { get; set; } = true;
         internal double? Reihenwinkel { get; set; }
         internal IReadOnlyList<Teilflaechenrahmenvorgabe> Teilflaechen
@@ -1141,6 +1206,9 @@ namespace ParkingLotTool.Geometry.Zellen
 
     internal sealed class Bauergebnis
     {
+        internal Kurvenrandplan Kurvenrand { get; set; }
+        // Eigene Fahrbahn der Strassen, an denen eine Alley endet (Strassenbelagplan).
+        internal IReadOnlyList<Ring> Fahrbahnringe { get; set; } = Array.Empty<Ring>();
         internal IReadOnlyList<string> Schnittwarnungen { get; set; } = Array.Empty<string>();
         internal bool Randstrassen { get; set; } = true;
         internal Ringlosplan Ringlos { get; set; }

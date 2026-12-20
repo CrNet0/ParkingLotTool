@@ -41,7 +41,7 @@ namespace ParkingLotTool.Tools
          * abgeschalteter Streifen seine gemerkte Tiefe nicht verlieren darf.
          */
         [JsonObject(MemberSerialization.OptIn)]
-        private sealed class UserDefaults
+        private sealed partial class UserDefaults
         {
             [JsonProperty("version", Required = Required.Always)]
             public int Version { get; set; }
@@ -144,6 +144,10 @@ namespace ParkingLotTool.Tools
             [JsonProperty("Randstrassen", Required = Required.Default)]
             public bool Randstrassen { get; set; } = true;
 
+            /** Querstrassen an/aus (2026-10-11). Required.Default wie Randstrassen: alte Dateien bleiben gueltig. */
+            [JsonProperty("CrossRoads", Required = Required.Default)]
+            public bool CrossRoads { get; set; } = true;
+
             [JsonProperty("AngleMode", Required = Required.Always)]
             public string AngleMode { get; set; }
 
@@ -207,12 +211,14 @@ namespace ParkingLotTool.Tools
                 SurfaceRoadOn = SurfaceRoadOn,
                 SurfaceDecorationOn = SurfaceDecorationOn,
                 SurfaceApronOn = SurfaceApronOn,
+                EchteVorschau = (int)GeleseneVorschau,
                 BayIcons = BayIcons,
                 CrossSpacing = CrossSpacing,
                 RowAngle = RowAngle,
                 GreenMedian = GreenMedian,
                 CrossCaps = CrossCaps,
             Randstrassen = Randstrassen,
+                CrossRoads = CrossRoads,
                 AngleMode = AngleMode,
                 PanelX = PanelX,
                 PanelY = PanelY,
@@ -234,6 +240,7 @@ namespace ParkingLotTool.Tools
         private ValueBinding<bool> _greenMedian;
         private ValueBinding<bool> _crossCaps;
             private ValueBinding<bool> _randstrassen;
+            private ValueBinding<bool> _crossRoads;
         private ValueBinding<float> _medianWidth;
         private ValueBinding<float> _crossBays;
         private ValueBinding<string> _angleMode;
@@ -248,6 +255,7 @@ namespace ParkingLotTool.Tools
          */
         private ValueBinding<bool> _altwegOhneWarnung;
         private ValueBinding<bool> _autoZufahrtModus;
+        private ValueBinding<bool> _kurveFolgen;
         private ValueBinding<float> _rowAngle;
         private ValueBinding<float> _edgeSetbackDefault;
         private ValueBinding<float> _aisleWidthDefault;
@@ -255,6 +263,7 @@ namespace ParkingLotTool.Tools
         private ValueBinding<bool> _greenMedianDefault;
         private ValueBinding<bool> _crossCapsDefault;
             private ValueBinding<bool> _randstrassenDefault;
+            private ValueBinding<bool> _crossRoadsDefault;
         private ValueBinding<float> _medianWidthDefault;
         private ValueBinding<float> _crossBaysDefault;
         private ValueBinding<string> _angleModeDefault;
@@ -267,6 +276,7 @@ namespace ParkingLotTool.Tools
         private ValueBinding<string> _zoningWinkelmodus;
         private ValueBinding<string> _zoningZug;
         private ValueBinding<int> _zoningAussentiefe;
+        private ValueBinding<int> _zoningVerloren;
         private ValueBinding<bool> _zoningLinienwahl;
         private ValueBinding<float> _zoningAusrichtwinkel;
         private ValueBinding<int> _zoningAuswahl;
@@ -298,6 +308,7 @@ namespace ParkingLotTool.Tools
         private ValueBinding<float> _panelX;
         private ValueBinding<float> _panelY;
         private ValueBinding<string> _panelStil;
+        private ValueBinding<string> _panelFarben;
         private ValueBinding<int> _leistungRest;
 
         /** Wie lange der Knopf im Melde-Reiter misst. */
@@ -325,6 +336,10 @@ namespace ParkingLotTool.Tools
          * als eine Fehlermeldung: das Ergebnis ist still falsch.
          */
         private ValueBinding<string> _hinweis;
+        /** Warum die Vorschau fehlt, fuer Bauknopf und Schalter: "", "zuKlein", "zuKleinRandstrassen". */
+        private ValueBinding<string> _vorschaufehler;
+        /** Edit wartet noch auf seine erste Vorschau: Sperre ueber dem Panel. */
+        private ValueBinding<bool> _editOeffnet;
         private ValueBinding<int> _fensterHeim;
         private ValueBinding<string> _flaecheStrasse;
         private ValueBinding<string> _flaecheDeko;
@@ -400,6 +415,14 @@ namespace ParkingLotTool.Tools
             if (namen == null || namen.Length == 0 || _flaechenListe == null) return;
             var zusammen = string.Join("\n", namen);
             if (_flaechenListe.value != zusammen) _flaechenListe.Update(zusammen);
+        }
+
+        private static bool NeuOderAus(ValueBinding<string> bindung, string wert)
+        {
+            wert ??= string.Empty;
+            if (bindung == null || bindung.value == wert) return false;
+            bindung.Update(wert);
+            return true;
         }
 
         private static bool Neu(ValueBinding<string> bindung, string wert)
@@ -498,6 +521,8 @@ namespace ParkingLotTool.Tools
                     ParkingLotMeldepaket.Anlass.Vorschau)));
             AddBinding(new TriggerBinding(Group, "MeldungBau",
                 () => SchnuereMeldung(ParkingLotMeldepaket.Anlass.Bau)));
+            // Reiter "How it works": oeffnet ein Anleitungsvideo im Browser.
+            AddBinding(new TriggerBinding<string>(Group, "OeffneVideo", OeffneVideo));
             AddBinding(new TriggerBinding(Group, "MeldungOrdner",
                 OeffneLogordner));
 
@@ -515,6 +540,8 @@ namespace ParkingLotTool.Tools
                 new ValueBinding<bool>(Group, "CrossCaps", _defaults.CrossCaps));
             AddBinding(_randstrassen =
                 new ValueBinding<bool>(Group, "Randstrassen", _defaults.Randstrassen));
+            AddBinding(_crossRoads =
+                new ValueBinding<bool>(Group, "CrossRoads", _defaults.CrossRoads));
             AddBinding(_medianWidth =
                 new ValueBinding<float>(Group, "MedianWidth", _defaults.MedianWidth));
             AddBinding(_crossBays =
@@ -539,6 +566,9 @@ namespace ParkingLotTool.Tools
             AddBinding(_autoZufahrtModus = new ValueBinding<bool>(Group,
                 "AutoEntryMode",
                 Mod.Optionen?.AutomatischZufahrtModus ?? true));
+            AddBinding(_kurveFolgen = new ValueBinding<bool>(Group,
+                "FollowCurves",
+                Mod.Optionen?.StrassenkurveFolgen ?? false));
 
             AddBinding(_edgeSetbackDefault = new ValueBinding<float>(Group,
                 "EdgeSetbackDefault", _defaults.EdgeSetback));
@@ -552,6 +582,8 @@ namespace ParkingLotTool.Tools
                 "CrossCapsDefault", _defaults.CrossCaps));
             AddBinding(_randstrassenDefault = new ValueBinding<bool>(Group,
                 "RandstrassenDefault", _defaults.Randstrassen));
+            AddBinding(_crossRoadsDefault = new ValueBinding<bool>(Group,
+                "CrossRoadsDefault", _defaults.CrossRoads));
             AddBinding(_medianWidthDefault = new ValueBinding<float>(Group,
                 "MedianWidthDefault", _defaults.MedianWidth));
             AddBinding(_crossBaysDefault = new ValueBinding<float>(Group,
@@ -593,6 +625,27 @@ namespace ParkingLotTool.Tools
                 new ValueBinding<bool>(Group, "ZoningSeitenMoeglich", false));
             AddBinding(new TriggerBinding<bool>(Group, "SetZoningSeitenModus",
                 an => Tool()?.SetzeZoningSeitenModus(an)));
+            // "Edge zoning": nur die Umrisslinien (seit 21.10. eigener Knopf).
+            AddBinding(_zoningRandModus =
+                new ValueBinding<bool>(Group, "ZoningRandModus", false));
+            AddBinding(new TriggerBinding<bool>(Group, "SetZoningRandModus",
+                an => Tool()?.SetzeZoningRandModus(an)));
+            // Werkzeugmodus und feste Groesse; gespeichert in den Optionen.
+            AddBinding(_zoningPlatzierart =
+                new ValueBinding<string>(Group, "ZoningPlatzierart", "ziehen"));
+            AddBinding(new TriggerBinding<string>(Group, "SetZoningPlatzierart",
+                art => Tool()?.SetzeZoningPlatzierart(art)));
+            AddBinding(_zoningFestBreite = new ValueBinding<int>(Group, "ZoningFestBreite", 3));
+            AddBinding(_zoningFestTiefe = new ValueBinding<int>(Group, "ZoningFestTiefe", 2));
+            AddBinding(new TriggerBinding<int, int>(Group, "SetZoningFestGroesse",
+                (breite, tiefe) => Tool()?.SetzeZoningFestGroesse(breite, tiefe)));
+            AddBinding(_zoningVorlagen = new ValueBinding<string>(Group, "ZoningVorlagen", ""));
+            AddBinding(new TriggerBinding(Group, "SpeichereZoningVorlage",
+                () => Tool()?.SpeichereZoningGroessenVorlage()));
+            AddBinding(new TriggerBinding<string>(Group, "EntferneZoningVorlage",
+                vorlage => Tool()?.EntferneZoningGroessenVorlage(vorlage)));
+            AddBinding(_zoningGrenzeBreite = new ValueBinding<int>(Group, "ZoningGrenzeBreite", 25));
+            AddBinding(_zoningGrenzeTiefe = new ValueBinding<int>(Group, "ZoningGrenzeTiefe", 25));
             AddBinding(_zoningModus =
                 new ValueBinding<bool>(Group, "ZoningModus", false));
             AddBinding(new TriggerBinding<bool>(Group, "SetZoningModus",
@@ -623,6 +676,8 @@ namespace ParkingLotTool.Tools
                 Group, "ZoningAuswahl", -1));
             AddBinding(_zoningAussentiefe = new ValueBinding<int>(
                 Group, "ZoningAussentiefe", 2));
+            AddBinding(_zoningVerloren = new ValueBinding<int>(
+                Group, "ZoningVerloren", 0));
             AddBinding(new TriggerBinding<int>(Group, "SetZoningAussentiefe",
                 wert => Tool()?.SetzeZoningAussentiefe(wert)));
             AddBinding(_zoningZug =
@@ -633,6 +688,16 @@ namespace ParkingLotTool.Tools
                 new ValueBinding<int>(Group, "ZoningParzellen", 0));
             AddBinding(new TriggerBinding(Group, "TrennungFertig",
                 () => Tool()?.BeendeTrennmodus()));
+            // Teilen ist seit 2026-10-08 ein eigener Schritt, vorher oder
+            // nachher; "Remove split" nimmt die Teilung wieder weg.
+            AddBinding(new TriggerBinding(Group, "Teilen",
+                () => Tool()?.BeginTeilen()));
+            AddBinding(new TriggerBinding(Group, "TeilenAbbrechen",
+                () => Tool()?.BrecheTeilenAb("Panel")));
+            AddBinding(new TriggerBinding(Group, "TeilungEntfernen",
+                () => Tool()?.EntferneTeilung()));
+            AddBinding(_teilflaechenzahl =
+                new ValueBinding<int>(Group, "Teilflaechenzahl", 0));
             AddBinding(_liveLog =
                 new ValueBinding<bool>(Group, "LiveLog", false));
             AddBinding(new TriggerBinding(Group, "LiveLogUmschalten", () =>
@@ -644,6 +709,13 @@ namespace ParkingLotTool.Tools
             }));
             AddBinding(_liveLogPfad =
                 new ValueBinding<string>(Group, "LiveLogPfad", string.Empty));
+            // Post-Sonde: Getter, weil sie sich nach 3 h / 3 MB selbst abschaltet.
+            AddUpdateBinding(new Colossal.UI.Binding.GetterValueBinding<bool>(Group, "Postsonde",
+                () => ParkingLotPostsondeSystem.Aktiv));
+            AddUpdateBinding(new Colossal.UI.Binding.GetterValueBinding<string>(Group, "PostsondePfad",
+                () => ParkingLotPostsondeSystem.Aktiv ? ParkingLotPostsondeSystem.Pfad : string.Empty));
+            AddBinding(new TriggerBinding(Group, "PostsondeUmschalten",
+                () => ParkingLotPostsondeSystem.Schalte(!ParkingLotPostsondeSystem.Aktiv)));
             AddBinding(_ueberlappungsstand = new ValueBinding<string>(
                 Group, "Ueberlappungsstand", string.Empty));
             AddBinding(new TriggerBinding(Group, "UeberlappungMessen", () =>
@@ -701,6 +773,8 @@ namespace ParkingLotTool.Tools
                 Mod.Optionen?.FensterstilKuerzel() ?? PanelStilHorizontal));
             AddBinding(new TriggerBinding<string>(Group, "SetPanelStil",
                 SetPanelStil));
+            AddBinding(_panelFarben = new ValueBinding<string>(Group, "PanelFarben",
+                Mod.Optionen?.PanelfarbenKuerzel() ?? "bunt"));
             // Derselbe Weg wie der Knopf in den Modeinstellungen - nur
             // erreichbar, ohne das Spiel zu pausieren.
             AddBinding(new TriggerBinding(Group, "FensterHeim",
@@ -726,7 +800,10 @@ namespace ParkingLotTool.Tools
              */
             AddBinding(_status = new ValueBinding<string>(
                 Group, "Status", T("uISystem.ready")));
+            _statusBasis = _status.value;
             AddBinding(_hinweis = new ValueBinding<string>(Group, "Hinweis", ""));
+            AddBinding(_vorschaufehler = new ValueBinding<string>(Group, "Vorschaufehler", ""));
+            AddBinding(_editOeffnet = new ValueBinding<bool>(Group, "EditOeffnet", false));
             AddBinding(_fensterHeim = new ValueBinding<int>(Group, "PanelHome", 0));
             /**
              * Was das Panel gemessen hat, ins Log.
@@ -766,9 +843,11 @@ namespace ParkingLotTool.Tools
              */
             AddBinding(_flaecheZoning = new ValueBinding<string>(
                 Group, "SurfaceZoning", string.Empty));
+            // "Off" ist hier ein leerer Name - `Neu` verwirft leere Werte
+            // (fuer Strasse/Deko richtig), beim Parzellenboden heisst leer aus.
             AddBinding(new TriggerBinding<string>(Group, "SetSurfaceZoning",
                 wert => ChangeDraftSetting(() => Geaendert("SurfaceZoning"), () =>
-                    Neu(_flaecheZoning, wert))));
+                    NeuOderAus(_flaecheZoning, wert))));
             AddBinding(_flaecheStrasseStd = new ValueBinding<string>(
                 Group, "SurfaceRoadDefault",
                 string.IsNullOrEmpty(_defaults.SurfaceRoad)
@@ -819,6 +898,7 @@ namespace ParkingLotTool.Tools
             AddBinding(_flaecheDekoAnStd = new ValueBinding<bool>(
                 Group, "SurfaceDecorationOnDefault",
                 _defaults.SurfaceDecorationOn ?? true));
+            InitialisiereSurfacePreview();
             AddBinding(_vorflaecheAn = new ValueBinding<bool>(
                 Group, "SurfaceApronOn", _defaults.SurfaceApronOn ?? true));
             AddBinding(_vorflaecheAnStd = new ValueBinding<bool>(
@@ -927,6 +1007,9 @@ namespace ParkingLotTool.Tools
             AddBinding(new TriggerBinding<bool>(Group, "SetRandstrassen",
                 value => ChangeDraftSetting(() => Geaendert("Randstrassen"), () =>
                     UpdateValue(_randstrassen, value))));
+            AddBinding(new TriggerBinding<bool>(Group, "SetCrossRoads",
+                value => ChangeDraftSetting(() => Geaendert("CrossRoads"), () =>
+                    UpdateValue(_crossRoads, value))));
             AddBinding(new TriggerBinding<string>(Group, "SetAngleMode",
                 value => ChangeDraftSetting(() => Geaendert("AngleMode"), () =>
                 {
@@ -947,16 +1030,26 @@ namespace ParkingLotTool.Tools
                      * beenden, nicht auf einen Knopf warten.
                      */
                     var tool = Tool();
-                    if (tool != null && tool.AusrichtWahlAktiv)
+                    /*
+                     * EDGE UND FIXED SCHALTEN DAS AUSRICHTEN AUS - OHNE ES ZU
+                     * VERGESSEN (Nutzer 2026-10-08). Linien und Teilung bleiben
+                     * gemerkt; ein Klick auf "Align" holt sie zurueck. "Across"
+                     * ist dagegen nur die 90-Grad-Seite desselben Bezugs und
+                     * laesst das Ausrichten an.
+                     */
+                    if (tool != null && (value == "edge" || value == "fixed"))
                     {
-                        tool.AbortAusrichtWahl("Winkelmodus gewählt");
+                        if (tool.SchalteAusrichtungAus("Winkelmodus " + value))
+                            geaendert = true;
+                    }
+                    else if (tool != null && tool.TrennmodusAktiv)
+                    {
+                        tool.BrecheTeilenAb("Winkelmodus " + value);
                         geaendert = true;
                     }
-                    // "Fest" und "Ausrichten" schliessen einander aus: wer
-                    // "Fest" waehlt, verwirft auch die fertige Bezugslinie.
-                    if (value == "fixed" && _ausrichtwinkel.HasValue)
+                    else if (tool != null && tool.AusrichtWahlAktiv)
                     {
-                        tool?.ResetAusrichtung();
+                        tool.AbortAusrichtWahl("Winkelmodus " + value);
                         geaendert = true;
                     }
                     return geaendert;
@@ -992,6 +1085,16 @@ namespace ParkingLotTool.Tools
                         Mod.Optionen.ApplyAndSave();
                     }
                     _autoZufahrtModus.Update(value);
+                }));
+            AddBinding(new TriggerBinding<bool>(Group, "SetFollowCurves",
+                value =>
+                {
+                    if (Mod.Optionen != null)
+                    {
+                        Mod.Optionen.StrassenkurveFolgen = value;
+                        Mod.Optionen.ApplyAndSave();
+                    }
+                    _kurveFolgen.Update(value);
                 }));
             AddBinding(new TriggerBinding(Group, "ResetAll", ResetAll));
             AddBinding(new TriggerBinding<string>(Group, "ResetOne", ResetOne));
@@ -1057,6 +1160,7 @@ namespace ParkingLotTool.Tools
                 GreenMedian = cs2.Md > 0,
                 CrossCaps = cs2.Qk,
             Randstrassen = cs2.Randstrassen,
+                CrossRoads = true,
                 // "edge" war schon vor der Persistenz der UI-Startmodus.
                 AngleMode = "edge",
                 // Genau da, wo das Fenster bisher fest sass: left 10rem,
@@ -1106,6 +1210,7 @@ namespace ParkingLotTool.Tools
                 }
 
                 var loaded = JsonConvert.DeserializeObject<UserDefaults>(json);
+                if (loaded != null) loaded.EchteVorschau = (int)loaded.GeleseneVorschau;
                 MigriereAufBuchten(loaded);
                 if (!ValidDefaults(loaded, out var reason))
                 {
@@ -1346,9 +1451,15 @@ namespace ParkingLotTool.Tools
         private void PflegeSchalter()
         {
             if (_autoZufahrtModus == null || Mod.Optionen == null) return;
+            var farben = Mod.Optionen.PanelfarbenKuerzel();
+            if (_panelFarben != null && _panelFarben.value != farben)
+                _panelFarben.Update(farben);
             var jetzt = Mod.Optionen.AutomatischZufahrtModus;
             if (_autoZufahrtModus.value != jetzt)
                 _autoZufahrtModus.Update(jetzt);
+            var kurve = Mod.Optionen.StrassenkurveFolgen;
+            if (_kurveFolgen != null && _kurveFolgen.value != kurve)
+                _kurveFolgen.Update(kurve);
         }
 
         /**
@@ -1537,7 +1648,7 @@ namespace ParkingLotTool.Tools
          */
         private static readonly System.Collections.Generic.HashSet<string> BekannteEinstellungen = new System.Collections.Generic.HashSet<string>
         {
-            "EdgeSetback", "AisleWidth", "CrossWidth", "MedianWidth", "CrossBays", "RowAngle", "AngleMode", "GreenMedian", "CrossCaps", "Randstrassen", "SurfaceRoad", "SurfaceDecoration", "SurfaceZoning", "SurfaceRoadOn", "SurfaceDecorationOn", "SurfaceApronOn", "BayIcons", "Engine"
+            "EdgeSetback", "AisleWidth", "CrossWidth", "MedianWidth", "CrossBays", "RowAngle", "AngleMode", "GreenMedian", "CrossCaps", "Randstrassen", "CrossRoads", "SurfaceRoad", "SurfaceDecoration", "SurfaceZoning", "SurfaceRoadOn", "SurfaceDecorationOn", "SurfaceApronOn", "BayIcons", "Engine"
         };
 
         private static string Einstellungsname(string key)
@@ -1620,6 +1731,13 @@ namespace ParkingLotTool.Tools
                 _zoningAuswahl.Update(index);
         }
 
+        /** Wie viele Kacheln der Outer zones CS2 nach dem Bauen verwirft (gelb mit X). */
+        internal void SetZoningVerloren(int anzahl)
+        {
+            if (_zoningVerloren != null && _zoningVerloren.value != anzahl)
+                _zoningVerloren.Update(anzahl);
+        }
+
         internal void SetZoningAussentiefe(int parzellen)
         {
             if (_zoningAussentiefe != null
@@ -1659,11 +1777,41 @@ namespace ParkingLotTool.Tools
                 _zoningSeitenModus.Update(an);
         }
 
+        private ValueBinding<bool> _zoningRandModus;
+        private ValueBinding<string> _zoningPlatzierart;
+        private ValueBinding<int> _zoningFestBreite;
+        private ValueBinding<int> _zoningFestTiefe;
+        private ValueBinding<string> _zoningVorlagen;
+        private ValueBinding<int> _zoningGrenzeBreite;
+        private ValueBinding<int> _zoningGrenzeTiefe;
+
+        internal void SetZoningRandModus(bool an) => _zoningRandModus?.Update(an);
+
+        internal void SetZoningPlatzierung(string art, int breite, int tiefe,
+            string vorlagen, int grenzeBreite, int grenzeTiefe)
+        {
+            _zoningPlatzierart?.Update(art);
+            _zoningFestBreite?.Update(breite);
+            _zoningFestTiefe?.Update(tiefe);
+            _zoningVorlagen?.Update(vorlagen);
+            _zoningGrenzeBreite?.Update(grenzeBreite);
+            _zoningGrenzeTiefe?.Update(grenzeTiefe);
+        }
+
         internal void SetZoningSeitenMoeglich(bool moeglich)
         {
             if (_zoningSeitenMoeglich != null
                 && _zoningSeitenMoeglich.value != moeglich)
                 _zoningSeitenMoeglich.Update(moeglich);
+        }
+
+        private ValueBinding<int> _teilflaechenzahl;
+
+        /** Wie viele Flaechen die Teilung ergibt; 0 = nicht geteilt. */
+        internal void SetTeilflaechenzahl(int zahl)
+        {
+            if (_teilflaechenzahl != null && _teilflaechenzahl.value != zahl)
+                _teilflaechenzahl.Update(zahl);
         }
 
         internal void SetTrennmodus(bool laeuft)
@@ -1765,6 +1913,9 @@ namespace ParkingLotTool.Tools
                 case "CrossCaps":
                     changed = UpdateValue(_crossCaps, _defaults.CrossCaps);
                     break;
+                case "CrossRoads":
+                    changed = UpdateValue(_crossRoads, _defaults.CrossRoads);
+                    break;
                 case "Randstrassen":
                     changed = UpdateValue(_randstrassen, _defaults.Randstrassen);
                     break;
@@ -1826,6 +1977,7 @@ namespace ParkingLotTool.Tools
                 case "GreenMedian": next.GreenMedian = _greenMedian.value; break;
                 case "CrossCaps": next.CrossCaps = _crossCaps.value; break;
             case "Randstrassen": next.Randstrassen = _randstrassen.value; break;
+                case "CrossRoads": next.CrossRoads = _crossRoads.value; break;
                 case "AngleMode": next.AngleMode = _angleMode.value; break;
                 default:
                     Mod.log.Warn("PLT: unbekannter Einstellungsschluessel: " + key);
@@ -1898,6 +2050,7 @@ namespace ParkingLotTool.Tools
             changed |= Neu(_flaecheDeko, values.SurfaceDecoration);
             changed |= UpdateValue(_flaecheStrasseAn, values.SurfaceRoadOn ?? true);
             changed |= UpdateValue(_vorflaecheAn, values.SurfaceApronOn ?? true);
+            changed |= UebernimmEchteVorschau(values.GeleseneVorschau);
             changed |= UpdateValue(_flaecheDekoAn,
                 values.SurfaceDecorationOn ?? true);
             changed |= UpdateValue(_buchtsymbole, values.BayIcons ?? true);
@@ -1905,6 +2058,7 @@ namespace ParkingLotTool.Tools
             changed |= UpdateValue(_greenMedian, values.GreenMedian);
             changed |= UpdateValue(_crossCaps, values.CrossCaps);
             changed |= UpdateValue(_randstrassen, values.Randstrassen);
+            changed |= UpdateValue(_crossRoads, values.CrossRoads);
             changed |= UpdateValue(_angleMode, values.AngleMode);
             return changed;
         }
@@ -1937,6 +2091,7 @@ namespace ParkingLotTool.Tools
             _greenMedianDefault.Update(_defaults.GreenMedian);
             _crossCapsDefault.Update(_defaults.CrossCaps);
             _randstrassenDefault.Update(_defaults.Randstrassen);
+            _crossRoadsDefault.Update(_defaults.CrossRoads);
             _angleModeDefault.Update(_defaults.AngleMode);
         }
 
@@ -2083,6 +2238,38 @@ namespace ParkingLotTool.Tools
          * Prozessstart auskommt - CS2 laeuft im Vollbild, und ein eigener
          * Explorer-Aufruf hat sich dort schon als heikel erwiesen.
          */
+        /**
+         * DIE ANLEITUNGSVIDEOS - NUR DIESE ADRESSEN.
+         *
+         * Die Oberflaeche schickt eine Kennung, keine Adresse. So kann aus dem
+         * Panel heraus nie etwas anderes geoeffnet werden als die Videos, die
+         * hier stehen. Neue Folge: Zeile ergaenzen und in `anleitung.tsx` die
+         * Kachel vom Platzhalter zum Bild machen.
+         */
+        private static readonly System.Collections.Generic.Dictionary<string, string> Videos =
+            new System.Collections.Generic.Dictionary<string, string>
+            {
+                ["basics"] = "https://www.youtube.com/watch?v=bITKYlYngp8",
+                // Kein Video, aber derselbe sichere Weg: die Issue-Seite fuer
+                // "Report a problem" (Nutzer 2026-10-11).
+                // Gleich die Vorlage "Report a problem" (.github/ISSUE_TEMPLATE/bug_report.yml).
+                ["github-issues"] = "https://github.com/KruemelGames/ParkingLotTool/issues/new?template=bug_report.yml",
+            };
+
+        private void OeffneVideo(string kennung)
+        {
+            if (kennung == null || !Videos.TryGetValue(kennung, out var adresse))
+            {
+                Mod.log.Warn("PLT: unbekanntes Video \"" + kennung + "\" - nichts geoeffnet.");
+                return;
+            }
+            try { UnityEngine.Application.OpenURL(adresse); }
+            catch (Exception ausnahme)
+            {
+                Mod.log.Warn("PLT: Video nicht zu oeffnen: " + ausnahme.Message);
+            }
+        }
+
         private void OeffneLogordner()
         {
             try
@@ -2159,6 +2346,8 @@ namespace ParkingLotTool.Tools
             settings.Randstrassen = _randstrassen.value;
             settings.Cr = (_crossBays.value + (settings.Qk ? 2 : 0))
                 * Buchtbreite;
+            // Querstrassen aus: negativ, der Betrag bleibt (siehe ParkingGeometry.Zellen).
+            if (!_crossRoads.value) settings.Cr = -settings.Cr;
             settings.AngleMode = _angleMode.value;
             // Die gewaehlte Bezugslinie ersetzt die laengste Kante als
             // Nullpunkt. Ist keine gewaehlt, bleibt alles wie bisher.
@@ -2217,6 +2406,8 @@ namespace ParkingLotTool.Tools
             changed |= UpdateValue(_greenMedian, receipt.GreenMedian);
             changed |= UpdateValue(_crossCaps, receipt.Qk);
             changed |= UpdateValue(_randstrassen, receipt.Randstrassen);
+            // Alte Bauzettel haben immer Cr > 0 - also Querstrassen an.
+            changed |= UpdateValue(_crossRoads, receipt.Cr > 0);
             changed |= UpdateValue(_angleMode,
                 ParkingLotBuildReceipt.DecodeAngleMode(receipt.AngleMode));
             changed |= UpdateValue(_engine, receipt.Zellen ? "zellen" : "alt");
@@ -2519,7 +2710,30 @@ namespace ParkingLotTool.Tools
             VerlasseMeldemodus();
         }
 
-        internal void SetStatus(string text) => _status?.Update(text ?? string.Empty);
+        private string _statusBasis = string.Empty, _kurvenhinweis;
+        internal void SetStatus(string text)
+        {
+            _statusBasis = text ?? string.Empty;
+            ZeigeStatusMitKurvenhinweis();
+        }
+        internal void SetKurvenhinweis(string text)
+        {
+            if (_kurvenhinweis == text) return;
+            _kurvenhinweis = text;
+            ZeigeStatusMitKurvenhinweis();
+        }
+        private string _statusAnzeige, _statusAnzeigeBasis, _statusAnzeigeKurve;
+        private void ZeigeStatusMitKurvenhinweis()
+        {
+            if (_statusAnzeige == null || _statusAnzeigeBasis != _statusBasis || _statusAnzeigeKurve != _kurvenhinweis)
+            {
+                _statusAnzeigeBasis = _statusBasis;
+                _statusAnzeigeKurve = _kurvenhinweis;
+                _statusAnzeige = string.IsNullOrEmpty(_kurvenhinweis) ? _statusBasis
+                    : _statusBasis + "\n" + _kurvenhinweis;
+            }
+            _status?.Update(_statusAnzeige);
+        }
 
         /**
          * Die Sprache neu einlesen - nach jeder Aenderung in den Optionen.
@@ -2547,7 +2761,10 @@ namespace ParkingLotTool.Tools
             _textSprache = Sprachtexte.Aktiv;
             if (von != null && !string.Equals(von, _textSprache, StringComparison.OrdinalIgnoreCase))
             {
-                SetzeUm(_status, von);
+                _statusBasis = Sprachtexte.Umsetzen(_statusBasis, von, _textSprache);
+                if (!string.IsNullOrEmpty(_kurvenhinweis))
+                    _kurvenhinweis = Sprachtexte.Umsetzen(_kurvenhinweis, von, _textSprache);
+                ZeigeStatusMitKurvenhinweis();
                 SetzeUm(_zoningZug, von);
                 SetzeUm(_baukurzinfo, von);
                 SetzeUm(_ueberlappungsstand, von);
@@ -2574,6 +2791,11 @@ namespace ParkingLotTool.Tools
         }
 
         /** Mehrere Hinweise durch Zeilenumbruch getrennt; leer heisst: keine. */
+        internal void SetVorschaufehler(string ursache)
+            => _vorschaufehler?.Update(ursache ?? string.Empty);
+
+        internal void SetEditOeffnet(bool oeffnet) => _editOeffnet?.Update(oeffnet);
+
         internal void SetHinweise(string[] hinweise)
             => _hinweis?.Update(hinweise == null || hinweise.Length == 0
                 ? string.Empty

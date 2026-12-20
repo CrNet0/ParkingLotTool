@@ -5,9 +5,14 @@
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <MusterQuelle Condition="'$(MusterQuelle)' == ''">..\..\..\Geometry\OberflaechenMuster.cs</MusterQuelle>
+    <SprachtexteQuelle Condition="'$(SprachtexteQuelle)' == ''">..\..\..\Geometry\Sprachtexte.cs</SprachtexteQuelle>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="Program.SurfacePreview.cs" />
+    <Compile Include="Program.SurfacePreview.Logik.cs" />
+    <Compile Include="$(MusterQuelle)" Link="Geometry/OberflaechenMuster.cs" />
     <Compile Include="Program.Zettel.cs" />
     <Compile Include="Program.BusStops.cs" />
     <Compile Include="Program.Klonnamen.cs" />
@@ -16,6 +21,7 @@
     <Compile Include="Program.Statusmeldungen.cs" />
     <Compile Include="Program.Sprachdateien.cs" />
     <Compile Include="Program.Sprache.cs" />
+    <Compile Include="Program.Mehrzahl.cs" />
     <Compile Include="Program.Kreuzungsmessung.cs" />
     <Compile Include="Program.Berichtsfall.cs" />
     <Compile Include="Program.Laternen.cs" />
@@ -39,6 +45,8 @@
     <Compile Include="Program.Mittig.cs" />
     <Compile Include="Program.Zoningtreffer.cs" />
     <Compile Include="Program.Zoningnetz.cs" />
+    <Compile Include="Program.Aussenband.cs" />
+    <Compile Include="..\..\Zufahrtsvorschau\Vergleich.cs" Link="Vergleich.cs" />
     <Compile Include="Program.ZoningTAnschluss.cs" />
     <Compile Include="Program.Zoningflaeche.cs" />
     <Compile Include="Program.Zoningrasten.cs" />
@@ -89,8 +97,12 @@
     <Compile Include="Program.Ortsunabhaengig.cs" />
     <Compile Include="Program.Rzstufen.cs" />
     <Compile Include="Program.Teilflaechenwinkel.cs" />
+    <Compile Include="Program.Teilen.cs" />
+    <Compile Include="Program.SchmalerArm.cs" />
+    <Compile Include="Program.Randabstandnull.cs" />
     <Compile Include="Dump.cs" />
-    <Compile Include="..\..\..\Geometry\*.cs" Link="Geometry\%(Filename)%(Extension)" />
+    <Compile Include="..\..\..\Geometry\*.cs" Exclude="..\..\..\Geometry\Sprachtexte.cs;..\..\..\Geometry\OberflaechenMuster.cs" Link="Geometry\%(Filename)%(Extension)" />
+    <Compile Include="$(SprachtexteQuelle)" Link="Geometry\Sprachtexte.cs" />
     <Compile Include="..\..\..\Geometry\Zellen\*.cs" Link="Geometry\Zellen\%(Filename)%(Extension)" />
     <Reference Include="Unity.Mathematics">
       <HintPath>$(CSII_TOOLPATH)\UnityModsProject\Library\ScriptAssemblies\Unity.Mathematics.dll</HintPath>

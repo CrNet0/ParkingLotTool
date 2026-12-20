@@ -98,6 +98,19 @@ $type-marke: var(--fontSizeS);
 $type-md: var(--fontSizeL);
 $type-xl: calc(var(--fontSizeXL) * 1.5);
 
+/* Nur Text gibt nach; Bedienelemente behalten ihre Masse. */
+@mixin textPlatz($flex: 0 1 auto, $einzeilig: false) {
+  flex: $flex;
+  min-width: 0;
+  overflow-wrap: break-word;
+  @if $einzeilig {
+    white-space: nowrap;
+    overflow: hidden;
+  } @else {
+    white-space: normal;
+  }
+}
+
 /**
  * DIE VIER FARBEN, eine je Aufgabe.
  *
@@ -109,14 +122,72 @@ $type-xl: calc(var(--fontSizeXL) * 1.5);
  * Magenta ist nicht frei gewaehlt: genau in dieser Farbe zeichnet das
  * Werkzeug den Zufahrtsring in die Welt. Fenster und Welt sagen dasselbe.
  */
-$zuschnitt: #f0ad3e;
-$fahrwege: #4fc3f7;
-$gruen: #7cd455;
-$zufahrt: #ff5fb0;
+$zuschnitt: rgba(var(--pltZuschnitt), 1);
+$fahrwege: rgba(var(--pltFahrwege), 1);
+$gruen: rgba(var(--pltGruen), 1);
+$voll: rgba(var(--pltVoll), 1);
+$zufahrt: rgba(var(--pltZufahrt), 1);
 $melden: #f2725c;
 // Gelb fuer "hier wartet etwas": Synchronisieren, Reparieren. Rot bleibt
 // Loeschen und Abbrechen vorbehalten (Nutzer, 2026-10-02).
 $hinweis: #f2c94c;
+
+/**
+ * ZWEI FARBSAETZE (FRQ-34, Einstellung "Panelfarben").
+ *
+ * Die Werte sind RGB-Tripel, weil Zartes dieselbe Farbe mit Alpha braucht:
+ * `rgba(var(--x), 0.2)`. Cohtml kann das nachweislich, index.css schreibt
+ * `rgba(var(--scrollbarColor),0.15)`. `color-mix` und `hsl` kann es nicht.
+ *
+ * Das Spielschema nimmt die Akzentfarben aus index.css (`--accentColorNormal`,
+ * `-hover`, `--accentColorLight`) je `style--...`. Ein kuenftiges unbekanntes
+ * Schema bekommt die des Standardschemas.
+ *
+ * Die Farben bleiben, wie das Spiel sie vorgibt (Nutzer 06.11.). Das Mittelblau
+ * von Bright Blue hat auf dem durchscheinenden Panel wenig Kontrast, rechnerisch
+ * rund 2:1 ueber einer mittelhellen Szene. Das ist so gewollt: wer diesen Stil
+ * waehlt, bekommt genau seine Farbe.
+ *
+ * Bleibt in beiden gleich: Gelb ($hinweis, es wartet etwas), Rot ($melden,
+ * Loeschen und Abbrechen) und Magenta nur am Knopf `.aktionZufahrt`, weil das
+ * Werkzeug die Zufahrt in dieser Farbe in die Welt zeichnet. Die Spalte
+ * "Flaechen" traegt $zufahrt nur als Spaltenfarbe und wird deshalb Akzent.
+ * `--pltVoll` ist eine Warnung und wird gelb, nicht Akzent: sonst saehe "voll"
+ * aus wie "gut".
+ */
+:global(body) {
+  --pltZuschnitt: 240, 173, 62;
+  --pltZuschnittHell: 247, 212, 154;
+  --pltFahrwege: 79, 195, 247;
+  --pltFahrwegeHell: 111, 208, 250;
+  --pltGruen: 124, 212, 85;
+  --pltGruenHell: 146, 228, 111;
+  --pltVoll: 240, 173, 62;
+  --pltZufahrt: 255, 95, 176;
+  --pltArtZufahrt: 224, 90, 43;
+  --pltArtAusfahrt: 242, 193, 78;
+  --pltArtFussweg: 126, 217, 87;
+  --pltArtGasse: 187, 53, 82;
+}
+
+@mixin spielschema($normal, $hover, $hell) {
+  --pltZuschnitt: #{$normal};
+  --pltZuschnittHell: #{$hell};
+  --pltFahrwege: #{$normal};
+  --pltFahrwegeHell: #{$hover};
+  --pltGruen: #{$normal};
+  --pltGruenHell: #{$hover};
+  --pltVoll: 242, 201, 76;
+  --pltZufahrt: #{$normal};
+  --pltArtZufahrt: #{$normal};
+  --pltArtAusfahrt: #{$normal};
+  --pltArtFussweg: #{$normal};
+  --pltArtGasse: #{$normal};
+}
+
+:global(body.plt-farben-spiel) { @include spielschema("75, 195, 241", "122, 211, 245", "158, 226, 252"); }
+:global(body.plt-farben-spiel.style--bright-blue) { @include spielschema("35, 145, 219", "78, 167, 227", "158, 202, 252"); }
+:global(body.plt-farben-spiel.style--dark-grey-orange) { @include spielschema("219, 145, 35", "227, 167, 78", "252, 218, 158"); }
 
 /**
  * GRUND UND TEXT - AUS DEN VARIABLEN DES SPIELS.
@@ -315,8 +386,27 @@ $eck-reiter: 9rem;
    * Inhalt lang ist, und laesst das Panel schrumpfen, wenn er kurz ist.
    */
 
-  /* In der schmalen Spalte nimmt der Name die erste Zeile allein, die
-     Reiter die zweite - nebeneinander waere beides zu eng. */
+  /*
+   * DIE KOPFLEISTE STAPELT IHRE ZEILEN, SIE BRICHT NICHT UM (2026-10-15).
+   *
+   * Als umbrechende Zeile hat Cohtml die Hoehe der Reiterzeile falsch
+   * gerechnet, sobald die Reiter selbst umbrachen: "Report a problem" lag
+   * ueber der Knopfreihe darunter. Als Spalte bekommt jede Zeile die volle
+   * Breite fest vorgegeben, und nur die Reiter darin brechen um.
+   */
+  .rail {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+  }
+
+  .rail > .kopfFueller {
+    display: none;
+  }
+
+  /* In der schmalen Spalte nimmt der Name die erste Zeile, mit
+     Rueckgaengig und Wiederherstellen rechts daneben; die Reiter die
+     zweite. */
   .marke {
     width: 100%;
     margin-right: 0;
@@ -334,11 +424,13 @@ $eck-reiter: 9rem;
   .tab {
     padding: 4rem 5rem;
     margin-right: 2rem;
+    /* Abstand zur umgebrochenen zweiten Reiterreihe. */
+    margin-bottom: 2rem;
   }
 
-  .reiterZeile .iconButton {
-    width: 20rem;
-    height: 20rem;
+  /* Rueckgaengig/Wiederherstellen neben dem Namen behalten ihre normale
+     Groesse - Bedienelemente schrumpfen nicht (Nutzer 2026-10-15). */
+  .marke .iconButton {
     margin-right: 2rem;
   }
 
@@ -355,11 +447,37 @@ $eck-reiter: 9rem;
    * Grundmass 0 gab es beides nicht: ohne freien Platz war die Hoehe 0.
    */
   .inhalt {
-    flex: 1 1 auto;
     flex-direction: column;
     flex-wrap: nowrap;
-    min-height: 0;
+  }
+
+  /* Entwurf: der Inhalt selbst laeuft NICHT - nur die Einstellungen
+     darin. Der Abschluss mit dem Bauknopf bleibt stehen. */
+  .inhalt.inhaltEntwurf {
     overflow: hidden;
+  }
+
+  /* Nimmt der Abschluss zu viel Hoehe (grosser Text), laeuft er mit den
+     Einstellungen; nur der Bauknopf steht darunter (`fussBauen`). */
+  .inhalt.inhaltEntwurf.inhaltGanz {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .inhaltGanz > .spaltenGruppe {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  .fussBauen {
+    flex-shrink: 0;
+    padding: $s3 $s5 $s5;
+    border-top: 1rem solid $linie;
+  }
+
+  /* Die Reiterauswahl nimmt die ganze Zeile. */
+  .reiterWahlHuelle {
+    width: 100%;
   }
 
   /*
@@ -370,11 +488,16 @@ $eck-reiter: 9rem;
    * Bauknopf bleibt unten stehen, statt weggescrollt zu werden.
    */
   .spaltenGruppe {
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     flex-direction: column;
     flex-wrap: nowrap;
     min-height: 0;
     box-sizing: border-box;
+    /* Hier stand bis zum 2026-10-15 kein `overflow`. Die Gruppe schrumpfte,
+       ihre Abschnitte aber nicht - sie malten ueber den Abschluss
+       ("X spaces" lag auf "Bay markings"). */
+    overflow-x: hidden;
+    overflow-y: auto;
   }
 
   /*
@@ -385,6 +508,7 @@ $eck-reiter: 9rem;
   .reiterZeile {
     width: 100%;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
   }
 
@@ -496,7 +620,7 @@ $eck-reiter: 9rem;
   }
 
   .listeKopfAktionen .listeSuche {
-    flex: 1 1 0;
+    flex: 1 0 0;
     width: auto;
   }
 
@@ -510,7 +634,7 @@ $eck-reiter: 9rem;
     margin-left: 0;
   }
 
-  .listeSortiermenue {
+  .listeSortiermenueVorOrt {
     right: auto;
     left: 0;
   }
@@ -542,6 +666,7 @@ $eck-reiter: 9rem;
 }
 
 .fensterKopf {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   min-height: 36rem;
@@ -551,12 +676,9 @@ $eck-reiter: 9rem;
 }
 
 .fensterTitel {
-  flex: 1 1 0;
-  min-width: 0;
+  @include textPlatz(1 1 0);
   color: var(--menuTitleNormal);
   font-size: $type-marke;
-  white-space: nowrap;
-  overflow: hidden;
 }
 
 .fensterSchliessen {
@@ -577,6 +699,12 @@ $eck-reiter: 9rem;
 .fensterInhalt {
   padding: $s4;
   min-width: 0;
+  /* Das Fenster hat eine Hoechsthoehe (controls.tsx, `Fenster`); was nicht
+     hineinpasst, laeuft hier, statt unten aus dem Bild zu ragen. */
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 /**
@@ -613,8 +741,22 @@ $eck-reiter: 9rem;
  * des Panels und ein Trenner nie allein in einer neuen Zeile.
  */
 .inhalt {
-  flex: 1 1 0;
+  /*
+   * DER INHALT LAEUFT, DAS PANEL WAECHST NICHT (2026-10-15).
+   *
+   * `.reihe` traegt in beiden Stilen eine Hoechsthoehe in Pixeln. Reicht sie
+   * nicht, schrumpft `.inhalt` (`flex-shrink: 1` ausdruecklich - in Gameface
+   * ist der Standard 0) und bekommt eine Bildlaufleiste. Ohne `overflow`
+   * malte der Rest einfach ueber das, was darunter lag.
+   *
+   * Grundmass `auto` statt 0: die Inhaltshoehe ist der Ausgangspunkt, von
+   * dem aus geschrumpft wird.
+   */
+  flex: 0 1 auto;
   min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: stretch;
@@ -648,10 +790,111 @@ $eck-reiter: 9rem;
   align-content: flex-start;
 }
 
+/*
+ * ECHTE REIHEN STATT UMBRUCH (2026-10-15, `SpaltenGruppe` in controls.tsx).
+ * Wie viele Abschnitte in eine Reihe passen, rechnet das Panel aus seiner
+ * Breite; jede Reihe ist eine eigene Zeile ohne `wrap`, alle Abschnitte
+ * darin gleich breit. Gameface rechnete die Hoehe umgebrochener Zeilen
+ * falsch - bei schmaler Leiste lag alles uebereinander.
+ */
+.spaltenGruppe.spaltenGruppeReihen {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+
+/* Die Werkzeugzeile im Debug-Reiter traegt `flex: 0 0 100%` fuer die
+   umbrechende Gruppe - in der Spalte waere das eine HOEHE. */
+.spaltenGruppeReihen > .werkzeugzeile {
+  flex: 0 0 auto;
+  width: 100%;
+}
+
+.spaltenReihe {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  width: 100%;
+  flex-shrink: 0;
+}
+
+.spaltenReihe > .spalte,
+.spaltenReihe > .meldeSpalte,
+.spaltenReihe > .spaltenLuecke {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/*
+ * Passt der Abschluss nicht mehr neben vier Abschnitte, steht er darunter -
+ * volle Breite, Trennlinie oben statt links.
+ */
+.inhalt.inhaltGestapelt {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+
+/*
+ * WAAGERECHT: FESTE HOEHE, ZWEI LAUFBEREICHE (Nutzer 2026-10-15).
+ *
+ * Die Leiste waechst nicht in die Hoehe, so wie hochkant nicht in die
+ * Breite. Abschnitte links und Abschluss rechts stehen immer in EINER Zeile
+ * (kein `wrap` - Gameface rechnete damit die Hoehe zweier Zeilen), und jeder
+ * laeuft fuer sich: so bleiben Stellplatzzahl, Zufahrten und Bauknopf
+ * sichtbar, waehrend man durch die Einstellungen blaettert.
+ * `--pltInnenHoehe` rechnet das Panel aus der festen Hoehe minus Kopfleiste.
+ */
+/* Die Hoechsthoehe sitzt an `.reihe` (bei grossem Text die gemessene Hoehe
+   bei 100 %); der Inhalt nimmt, was unter der Kopfleiste bleibt. */
+.stilHorizontal .inhalt {
+  flex: 1 1 auto;
+}
+
+.stilHorizontal .inhalt.inhaltEntwurf {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.stilHorizontal .inhaltEntwurf > .spaltenGruppe {
+  flex: 1 1 0;
+  min-width: 0;
+  max-height: var(--pltInnenHoehe);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.stilHorizontal .inhaltEntwurf > .abschluss {
+  flex: 0 0 auto;
+  /* = abschlussRem() in rahmen.tsx */
+  width: calc(196rem * var(--pltText) + 232rem);
+  min-width: 0;
+  max-height: var(--pltInnenHoehe);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.stilHorizontal .inhaltEntwurf > .abschluss > .ergebnis {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.inhaltGestapelt > .spaltenGruppe,
+.inhaltGestapelt > .abschluss {
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.inhaltGestapelt > .abschluss {
+  padding-left: 0;
+  padding-top: $s4;
+  border-left: none;
+  border-top: 1rem solid $linie;
+}
+
 .abschluss {
   box-sizing: border-box;
   flex: 2 1 400rem;
-  min-width: 350rem;
+  min-width: calc(350rem * var(--pltText));
   display: flex;
   align-items: stretch;
   padding-left: $raum-7;
@@ -714,7 +957,16 @@ $eck-reiter: 9rem;
  */
 .reiterZeile {
   display: flex;
-  flex-wrap: wrap;
+  /*
+   * WAAGERECHT EINZEILIG (Issue #20, mxdanger).
+   *
+   * Mit `wrap` rechnete Cohtml die Breite der Zeile zu klein: bei groesserer
+   * Interface-Skalierung brach "Report a problem" in eine zweite Zeile,
+   * obwohl rechts daneben viel Platz frei war. Einzeilig ist ihre Breite
+   * einfach die Summe der Reiter. Hochkant bricht die Zeile weiter um
+   * (`.stilHochkant .reiterZeile`).
+   */
+  flex-wrap: nowrap;
   align-items: center;
 }
 
@@ -839,6 +1091,30 @@ $eck-reiter: 9rem;
   flex-shrink: 0;
 }
 
+/* "Kurve folgen" und die Fangschalter als eine Gruppe (28.10.2026). */
+.fangGruppe {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+/*
+ * HOCHKANT: ZWEI ZEILEN STATT EINER ZU LANGEN (28.10.2026).
+ * Fensterknoepfe oben, Kurve und Fangschalter darunter - als Spalte, nicht
+ * mit `flex-wrap`: Gameface rechnet einen umbrechenden Kasten falsch hoch.
+ */
+.stilHochkant .kopfRechts {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.stilHochkant .fangGruppe {
+  margin-top: $s2;
+
+  > .kopfTrenner { display: none; }
+  .fangZeile { margin-left: $s3; }
+}
+
 /* Trennt die Fangschalter von den Fensterknoepfen: zwei Gruppen, zwei
    Aufgaben. Ohne ihn stehen sieben Symbole in einer Reihe und sehen aus
    wie eines. */
@@ -901,10 +1177,16 @@ $eck-reiter: 9rem;
   &:hover { background-color: $flaeche; }
 }
 
+/*
+ * AN = DAS BLAU DES SPIELS (Rueckmeldung Mxdanger, 21.10.: "use blue colors
+ * for the snapping to match the rest of the UI"). Dieselbe Variable, mit der
+ * CS2 im eigenen Fang-Fenster aktive Knoepfe faerbt.
+ */
 .fangAn {
-  background-color: $flaeche-hell;
+  background-color: var(--accentColorNormal);
 
   img { opacity: 1; }
+  &:hover { background-color: var(--accentColorNormal); }
 }
 
 .iconButton {
@@ -924,7 +1206,7 @@ $eck-reiter: 9rem;
   &:hover { background-color: $flaeche-hell; }
   &:last-child { margin-right: 0; }
 
-  img { width: 13rem; height: 13rem; }
+  img { flex-shrink: 0; width: 13rem; height: 13rem; }
 }
 
 .iconButtonAus {
@@ -934,10 +1216,14 @@ $eck-reiter: 9rem;
   &:hover { background-color: $flaeche; }
 }
 
+/* Pfeile als MASKE, nicht als Schriftzeichen (2026-10-11): ↶ ↷ fehlen in
+   der japanischen Schrift des Spiels - ein Creator sah leere Knoepfe.
+   Wie .klappPfeil: die Datei gibt die Form, gezeichnet wird $text-1. */
 .undoSymbol {
-  font-size: 17rem;
-  line-height: 1;
-  color: $text-1;
+  width: 17rem;
+  height: 17rem;
+  mask-size: 100%;
+  background-color: $text-1;
 }
 
 /* Der senkrechte Trenner zwischen Schiene und Inhalt hat keine Aufgabe
@@ -972,6 +1258,13 @@ $eck-reiter: 9rem;
   height: 100%;
 }
 
+/* In den Reihen der Spaltengruppe hat die Reihe keine feste Hoehe; 100 %
+   griff dort nach der Hoechsthoehe des Fensters (dieselbe Falle wie
+   hochkant, siehe `.stilHochkant .spaltenInhalt`). */
+.spaltenReihe .spaltenInhalt {
+  height: auto;
+}
+
 /**
  * DIE UEBERSCHRIFT. Gross, in Grossbuchstaben, in der Farbe ihrer Spalte,
  * und die Haarlinie fuehrt sie bis zum Spaltenende. Sie sitzt damit klar
@@ -981,11 +1274,12 @@ $eck-reiter: 9rem;
 .spaltenTitel {
   display: flex;
   align-items: center;
-  white-space: nowrap;
   margin-bottom: 11rem;
   font-size: $type-md;
   font-weight: bold;
   letter-spacing: 0.05em;
+
+  > span:first-child { @include textPlatz(0 1 auto); }
 }
 
 /**
@@ -997,9 +1291,10 @@ $eck-reiter: 9rem;
  * Hoverflaeche.
  */
 .spaltenTitelKlapp {
-  margin-left: -$s2;
-  margin-right: -$s2;
-  padding: 2rem $s2;
+  /* Kein negativer Rand mehr (28.10.2026): die Ueberschrift ragte damit
+     4 rem ueber den Laufbereich hinaus (Pruefstand Tests/UiLayout, hochkant
+     bei hohen Bildschirmen). Die Hover-Flaeche schliesst buendig ab. */
+  padding: 2rem 0;
   border-radius: $eck-innen;
   cursor: pointer;
 
@@ -1045,10 +1340,10 @@ $eck-reiter: 9rem;
 .titelZufahrt { color: $zufahrt; }
 .titelMelden { color: $melden; }
 
-.linieZuschnitt { background-color: rgba(240, 173, 62, 0.25); }
-.linieFahrwege { background-color: rgba(79, 195, 247, 0.25); }
-.linieGruen { background-color: rgba(124, 212, 85, 0.25); }
-.linieZufahrt { background-color: rgba(255, 95, 176, 0.25); }
+.linieZuschnitt { background-color: rgba(var(--pltZuschnitt), 0.25); }
+.linieFahrwege { background-color: rgba(var(--pltFahrwege), 0.25); }
+.linieGruen { background-color: rgba(var(--pltGruen), 0.25); }
+.linieZufahrt { background-color: rgba(var(--pltZufahrt), 0.25); }
 .linieMelden { background-color: rgba(242, 114, 92, 0.25); }
 
 /* ------------------------------------------------------------------ Regler */
@@ -1070,7 +1365,7 @@ $eck-reiter: 9rem;
 }
 
 .funktionsBereich {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
 }
 
@@ -1086,17 +1381,22 @@ $eck-reiter: 9rem;
   margin-bottom: $s2;
 }
 
+.text { @include textPlatz; }
+.textRest { @include textPlatz(1 1 0); }
+/* Steht in Knoepfen mit width:auto (Liste: Edit, Bauplan wiederherstellen).
+   Basis 0 liess den Knopf auf seine Polsterung schrumpfen - Text weg (16.10.). */
+.textEinzeilig { @include textPlatz(0 1 auto, true); }
+.explain > b, .pathBox > div { @include textPlatz; }
+
 .label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
+  @include textPlatz(1 1 0);
   text-overflow: ellipsis;
   color: $text-2;
   font-size: $type-sm;
 }
 
 .value {
+  /* Ein Zahlenwert ("7.0 m") bricht nie um - die Beschriftung daneben gibt nach. */
   flex-shrink: 0;
   white-space: nowrap;
   font-size: $type-sm;
@@ -1140,7 +1440,7 @@ $eck-reiter: 9rem;
   &:first-child { margin-left: 0; }
   &:hover { background-color: rgba(255, 255, 255, 0.2); }
 
-  img { width: 10rem; height: 10rem; }
+  img { flex-shrink: 0; width: 10rem; height: 10rem; }
 }
 
 .settingButtonOff {
@@ -1153,6 +1453,7 @@ $eck-reiter: 9rem;
 
 /** Regler aus Divs - <input type=range> hat in Cohtml keinen Griff. */
 .track {
+  flex-shrink: 0;
   position: relative;
   height: 5rem;
   border-radius: 3rem;
@@ -1179,6 +1480,7 @@ $eck-reiter: 9rem;
 .fillGruen { background-color: $gruen; }
 
 .knob {
+  flex-shrink: 0;
   position: absolute;
   top: -2rem;
   width: 9rem;
@@ -1205,6 +1507,10 @@ $eck-reiter: 9rem;
 }
 
 .modeKachel {
+  flex-shrink: 0;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
   box-sizing: border-box;
   width: 50%;
   margin: 0;
@@ -1224,7 +1530,7 @@ $eck-reiter: 9rem;
    wuerde sonst jeden auf die volle Zeile zwingen und den zweiten
    herausdruecken. */
 .ausrichtReihe .ausrichtKnopf {
-  flex: 1 1 0;
+  flex: 1 0 0;
   width: auto;
   min-width: 0;
 }
@@ -1259,11 +1565,15 @@ $eck-reiter: 9rem;
   background-color: $gruen;
   color: #0b1a08;
 
-  &:hover { background-color: #92e46f; }
+  &:hover { background-color: rgba(var(--pltGruenHell), 1); }
 }
 
 .mode {
-  flex: 1;
+  flex-shrink: 0;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
+  flex: 1 0 0;
   margin-right: 3rem;
   padding: 3rem 0;
   border: none;
@@ -1271,7 +1581,6 @@ $eck-reiter: 9rem;
   background-color: $flaeche;
   color: $text-3;
   font-size: $type-xs;
-  white-space: nowrap;
   cursor: pointer;
 
   &:hover { background-color: $flaeche-hell; }
@@ -1288,35 +1597,35 @@ $eck-reiter: 9rem;
 }
 
 .modeAktivZufahrt {
-  background-color: rgba(255, 95, 176, 0.2);
+  background-color: rgba(var(--pltZufahrt), 0.2);
   color: $zufahrt;
   font-weight: bold;
 
-  &:hover { background-color: rgba(255, 95, 176, 0.2); }
+  &:hover { background-color: rgba(var(--pltZufahrt), 0.2); }
 }
 
 .modeAktivZuschnitt {
-  background-color: rgba(240, 173, 62, 0.2);
+  background-color: rgba(var(--pltZuschnitt), 0.2);
   color: $zuschnitt;
   font-weight: bold;
 
-  &:hover { background-color: rgba(240, 173, 62, 0.2); }
+  &:hover { background-color: rgba(var(--pltZuschnitt), 0.2); }
 }
 
 .modeAktivFahrwege {
-  background-color: rgba(79, 195, 247, 0.2);
+  background-color: rgba(var(--pltFahrwege), 0.2);
   color: $fahrwege;
   font-weight: bold;
 
-  &:hover { background-color: rgba(79, 195, 247, 0.2); }
+  &:hover { background-color: rgba(var(--pltFahrwege), 0.2); }
 }
 
 .modeAktivGruen {
-  background-color: rgba(124, 212, 85, 0.2);
+  background-color: rgba(var(--pltGruen), 0.2);
   color: $gruen;
   font-weight: bold;
 
-  &:hover { background-color: rgba(124, 212, 85, 0.2); }
+  &:hover { background-color: rgba(var(--pltGruen), 0.2); }
 }
 
 /* Cohtml wertet `:disabled` nicht aus; der Klickschutz sitzt im JSX. */
@@ -1343,7 +1652,7 @@ $eck-reiter: 9rem;
 }
 
 .schalterBereich {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -1387,7 +1696,7 @@ $eck-reiter: 9rem;
 
 .ergebnis {
   flex: 1 1 200rem;
-  min-width: 150rem;
+  min-width: calc(150rem * var(--pltText));
   margin-right: $raum-7;
 }
 
@@ -1398,6 +1707,7 @@ $eck-reiter: 9rem;
 }
 
 .ergebnisZahl {
+  flex-shrink: 0;
   white-space: nowrap;
   font-size: $type-xl;
   font-weight: bold;
@@ -1406,7 +1716,7 @@ $eck-reiter: 9rem;
 }
 
 .ergebnisName {
-  white-space: nowrap;
+  @include textPlatz(1 1 0);
   margin-left: $s2 + $s2;
   margin-bottom: $s1;
   font-size: $type-sm;
@@ -1414,6 +1724,8 @@ $eck-reiter: 9rem;
 }
 
 .ergebnisZeile {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1436,6 +1748,7 @@ $eck-reiter: 9rem;
 }
 
 .hinweisZeile {
+  @include textPlatz(0 1 auto);
   margin-top: 5rem;
   font-size: $type-xs;
   line-height: 1.35;
@@ -1454,8 +1767,7 @@ $eck-reiter: 9rem;
 }
 
 .statusText {
-  flex: 1;
-  min-width: 0;
+  @include textPlatz(1 1 0);
   /**
    * LANGE MELDUNGEN DUERFEN UMBRECHEN.
    *
@@ -1469,8 +1781,6 @@ $eck-reiter: 9rem;
    * darf jetzt so hoch werden, wie sie braucht; `overflow-wrap` faengt lange
    * Pfade und Zahlen ab, die sonst seitlich herauslaufen.
    */
-  white-space: normal;
-  overflow-wrap: break-word;
   line-height: 1.35;
   font-size: $type-xs;
   color: rgba(255, 255, 255, 0.62);
@@ -1488,11 +1798,16 @@ $eck-reiter: 9rem;
  * unten buendig bleibt.
  */
 .aktionSpalte {
-  flex: 0 1 196rem;
-  min-width: 180rem;
+  /* Breite waechst mit "Text scale" (`--pltText` setzt das Panel), sonst
+     schnitten die Zufahrtknoepfe bei 150 % ihre Namen ab. */
+  flex: 0 1 auto;
+  width: calc(196rem * var(--pltText));
+  min-width: calc(180rem * var(--pltText));
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  /* Oben buendig mit dem Ergebnis daneben - mittig rutschten die
+     Zufahrten unter die Stellplatzzahl, sobald die Leiste hoch war. */
+  justify-content: flex-start;
   /*
    * Breiter als frueher, damit zwei Knoepfe samt Beschriftung nebeneinander
    * passen. Der Platz kommt vom Textbereich links: der traegt `flex: 1` und
@@ -1519,8 +1834,10 @@ $eck-reiter: 9rem;
   width: 100%;
   /* 74 rem waren fuer Bild, Name und "Enter" untereinander gerechnet - die
      stehen aber nebeneinander. 54 lassen dem Text dieselbe Luft und geben
-     hochkant zwanzig Pixel an die Einstellungen zurueck. */
-  height: 54rem;
+     hochkant zwanzig Pixel an die Einstellungen zurueck.
+     MINDESThoehe, keine feste (2026-10-15): bei 150 % Text sind Name und
+     "Enter" zusammen hoeher als 54 rem und liefen aus dem Knopf. */
+  min-height: 54rem;
   margin-bottom: $s2 + $s2;
   padding: $s3 $s4;
   border: none;
@@ -1540,18 +1857,19 @@ $eck-reiter: 9rem;
 
 /** Wort und Zaehler untereinander, damit sie zusammen eine Einheit bilden. */
 .aktionText {
+  @include textPlatz(1 1 0);
   text-align: left;
 }
 
 .aktionName {
-  white-space: nowrap;
+  @include textPlatz(0 1 auto, true);
   font-size: $type-sm;
   font-weight: bold;
   line-height: 1.15;
 }
 
 .aktionNebentext {
-  white-space: nowrap;
+  @include textPlatz(0 1 auto, true);
   margin-top: 2rem;
   font-size: $type-xs;
 }
@@ -1572,11 +1890,11 @@ $eck-reiter: 9rem;
  * dieselbe wie ueber der Spalte, in der man die Form einstellt.
  */
 .aktionPolygon {
-  border: 1rem solid rgba(240, 173, 62, 0.45);
-  background-color: rgba(240, 173, 62, 0.16);
-  color: #f7d49a;
+  border: 1rem solid rgba(var(--pltZuschnitt), 0.45);
+  background-color: rgba(var(--pltZuschnitt), 0.16);
+  color: rgba(var(--pltZuschnittHell), 1);
 
-  &:hover { background-color: rgba(240, 173, 62, 0.26); }
+  &:hover { background-color: rgba(var(--pltZuschnitt), 0.26); }
 
   .aktionNebentext { color: rgba(247, 212, 154, 0.7); }
 }
@@ -1585,7 +1903,7 @@ $eck-reiter: 9rem;
   background-color: $fahrwege;
   color: #08141f;
 
-  &:hover { background-color: #6fd0fa; }
+  &:hover { background-color: rgba(var(--pltFahrwegeHell), 1); }
 
   .aktionNebentext { color: rgba(8, 20, 31, 0.6); }
 }
@@ -1623,11 +1941,13 @@ $eck-reiter: 9rem;
 }
 
 .explain {
+  @include textPlatz(0 1 auto);
   font-size: $type-sm;
   color: $text-3;
 }
 
 .meldeKnopf {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   width: 100%;
@@ -1650,6 +1970,8 @@ $eck-reiter: 9rem;
     height: 13rem;
     margin-right: $s3;
   }
+
+  > span { @include textPlatz(1 1 0); }
 }
 
 .meldeKnopfAn {
@@ -1680,8 +2002,11 @@ $eck-reiter: 9rem;
 }
 
 .smallButton {
-  flex: 1;
-  white-space: nowrap;
+  flex-shrink: 0;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
+  flex: 1 0 0;
   margin-right: $s2;
   padding: $s2 0;
   border: none;
@@ -1713,17 +2038,30 @@ $eck-reiter: 9rem;
  */
 .meldeGitter {
   display: flex;
-  flex-wrap: wrap;
-  max-width: 420rem;
+  flex-direction: column;
+  max-width: calc(420rem * var(--pltText));
   margin-top: $s2;
 }
 
+/* Eine Reihe zu zwei Knoepfen, ohne Umbruch; beide gleich hoch. */
+.meldeGitterReihe {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  flex-shrink: 0;
+}
+
 .meldeGitterKnopf {
-  flex: 0 0 auto;
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
   box-sizing: border-box;
-  width: 50%;
   margin: 0;
   padding: $s2 $s2;
+
+  /* Der Knopf fuellt seine Zelle; sein Text bricht um und macht ihn hoeher. */
+  > * { flex: 1 1 auto; min-width: 0; }
+  .smallButton { width: 100%; margin-right: 0; padding: $s2 $s3; }
 
   /* Nur rechts und unten Luft - so bleibt der Block aussen buendig. */
   &:nth-child(odd) { padding-right: $s3; }
@@ -1739,6 +2077,7 @@ $eck-reiter: 9rem;
 }
 
 .pathBox {
+  @include textPlatz(0 1 auto);
   margin-top: 9rem;
   padding: $s3;
   border-radius: $s2;
@@ -1762,6 +2101,9 @@ $eck-reiter: 9rem;
  * Success (die bisherigen Debug-Meldungen) wird von diesem Selektor nie erfasst.
  */
 :global(body.pltEntranceHintActive [class*="row-item_"] [class*="warning_"]) {
+  /* Der Zeiger-Tooltip hat keine feste Breite, er misst seinen Inhalt.
+     Mit Basis 0 und min-width 0 (UI-Skalierung, 15.10.) fiel er auf eine
+     Spalte zusammen: jeder Buchstabe eine Zeile. Daher wie in 1.0.11. */
   flex: 1;
   align-self: stretch;
   margin: -3rem -6rem;
@@ -1813,6 +2155,7 @@ $eck-reiter: 9rem;
  */
 
 .flaecheKnopf {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   width: 100%;
@@ -1837,10 +2180,7 @@ $eck-reiter: 9rem;
 
 /** Der Name darf gekuerzt werden - die Kachelliste zeigt ihn ohnehin voll. */
 .flaecheKnopfName {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
+  @include textPlatz(1 1 0);
   text-overflow: ellipsis;
   text-align: left;
 }
@@ -1875,14 +2215,22 @@ $eck-reiter: 9rem;
  * Listen. Prozentwerte an top/left/right/bottom benutzt das Spiel an 48
  * Stellen. Der Mechanismus ist damit belegt, nur diese Richtung braucht
  * CS2 selbst nirgends.
+ *
+ * SEIT 2026-10-15 IM AUFKLAPPER (`rahmen.tsx`): die Liste wird ausserhalb
+ * jedes Laufbereichs gezeichnet und am Knopf verankert. `.flaechenFenster`
+ * ist nur noch das Aussehen; `.flaechenFensterVorOrt` die alte Stelle fuer
+ * den Rueckfall, wenn Gameface nicht messen kann.
  */
-.flaechenFenster {
+.flaechenFensterVorOrt {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 100%;
-  z-index: 20;
   margin-bottom: $s2;
+}
+
+.flaechenFenster {
+  z-index: 20;
   padding: $s2;
   border: 1rem solid $rand;
   border-radius: $eck-innen;
@@ -1908,6 +2256,7 @@ $eck-reiter: 9rem;
 }
 
 .eingabefeld {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   width: 100%;
@@ -1920,18 +2269,20 @@ $eck-reiter: 9rem;
 .flaechenFenster .eingabefeld { margin-bottom: $s2; }
 
 .eingabefeldBild {
+  flex-shrink: 0;
   width: $mass-symbol;
   height: $mass-symbol;
   margin-left: $s3;
 }
 
 .eingabefeldText {
-  flex: 1 1 auto;
+  flex: 1 0 0;
   min-width: 0;
   position: relative;
 }
 
 .eingabefeldText input {
+  flex-shrink: 0;
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
@@ -1943,6 +2294,9 @@ $eck-reiter: 9rem;
 }
 
 .eingabefeldHinweis {
+  @include textPlatz;
+  max-width: 100%;
+  overflow: hidden;
   display: flex;
   align-items: center;
   position: absolute;
@@ -1957,11 +2311,16 @@ $eck-reiter: 9rem;
 .flaechenGitter {
   display: flex;
   flex-wrap: wrap;
+  /* 260 rem, solange Platz ist; reicht der Platz bis zum Bildrand nicht,
+     schrumpft das Gitter mit dem Aufklapper und laeuft weiter. */
   height: 260rem;
+  flex: 0 1 auto;
+  min-height: 0;
   overflow-y: auto;
 }
 
 .flaechenLeer {
+  @include textPlatz;
   width: 100%;
   padding: $s3;
   color: $text-3;
@@ -1970,6 +2329,7 @@ $eck-reiter: 9rem;
 }
 
 .flaecheKachel {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1986,6 +2346,7 @@ $eck-reiter: 9rem;
 }
 
 .flaecheBild {
+  flex-shrink: 0;
   width: 34rem;
   height: 34rem;
   margin-bottom: 3rem;
@@ -1998,6 +2359,7 @@ $eck-reiter: 9rem;
  * einer Zeile bleiben und die Kacheln nicht verspringen.
  */
 .flaecheOhneBild {
+  flex-shrink: 0;
   width: 34rem;
   height: 34rem;
   margin-bottom: 3rem;
@@ -2011,6 +2373,8 @@ $eck-reiter: 9rem;
  * kennt Cohtml nicht, deshalb begrenzt die Hoehe.
  */
 .flaecheName {
+  @include textPlatz(0 1 auto);
+  /* Zwei Zeilen, dann abgeschnitten - die Kacheln bleiben gleich hoch. */
   max-height: 24rem;
   overflow: hidden;
   text-align: center;
@@ -2018,35 +2382,35 @@ $eck-reiter: 9rem;
 }
 
 .flaecheAktivZufahrt {
-  background-color: rgba(255, 95, 176, 0.2);
+  background-color: rgba(var(--pltZufahrt), 0.2);
   color: $zufahrt;
   font-weight: bold;
 
-  &:hover { background-color: rgba(255, 95, 176, 0.2); }
+  &:hover { background-color: rgba(var(--pltZufahrt), 0.2); }
 }
 
 .flaecheAktivZuschnitt {
-  background-color: rgba(240, 173, 62, 0.2);
+  background-color: rgba(var(--pltZuschnitt), 0.2);
   color: $zuschnitt;
   font-weight: bold;
 
-  &:hover { background-color: rgba(240, 173, 62, 0.2); }
+  &:hover { background-color: rgba(var(--pltZuschnitt), 0.2); }
 }
 
 .flaecheAktivFahrwege {
-  background-color: rgba(79, 195, 247, 0.2);
+  background-color: rgba(var(--pltFahrwege), 0.2);
   color: $fahrwege;
   font-weight: bold;
 
-  &:hover { background-color: rgba(79, 195, 247, 0.2); }
+  &:hover { background-color: rgba(var(--pltFahrwege), 0.2); }
 }
 
 .flaecheAktivGruen {
-  background-color: rgba(124, 212, 85, 0.2);
+  background-color: rgba(var(--pltGruen), 0.2);
   color: $gruen;
   font-weight: bold;
 
-  &:hover { background-color: rgba(124, 212, 85, 0.2); }
+  &:hover { background-color: rgba(var(--pltGruen), 0.2); }
 }
 
 /* --------------------------------------------------- Nachfrage-Dialog */
@@ -2059,6 +2423,307 @@ $eck-reiter: 9rem;
  * faengt Klicks ab, damit man beim Wegklicken nicht versehentlich einen
  * Regler der Leiste verstellt.
  */
+/**
+ * SPERRE BEIM OEFFNEN IM EDIT (Nutzer 20.10.).
+ *
+ * Liegt nur ueber dem Panel (das Panel ist `position: absolute` und damit
+ * der Bezug), nicht ueber dem Spiel. Halbdurchsichtig, damit man die Werte
+ * darunter schon sieht; Klicks landen hier statt auf den Reglern.
+ */
+.editSperre {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: $s6;
+  background-color: rgba(8, 12, 20, 0.6);
+  pointer-events: auto;
+}
+
+.editSperreTitel {
+  @include textPlatz(0 1 auto);
+  margin-bottom: $s3;
+  color: $text-1;
+  font-size: $type-md;
+  font-weight: bold;
+  text-align: center;
+}
+
+.editSperreText {
+  @include textPlatz(0 1 auto);
+  color: $text-2;
+  font-size: $type-xs;
+  text-align: center;
+}
+
+/**
+ * ZONING-REITER (21.10.): Werkzeugfenster, Groessenwahl, Bildanleitung.
+ *
+ * Kein grid, kein gap (Cohtml) - Reihen sind Flex mit Abstaenden am Kind.
+ * Das Werkzeugfenster haengt am Panel (das ist `position: absolute`):
+ * waagerecht ueber der rechten Ecke, hochkant rechts daneben.
+ */
+.werkzeugfenster {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  width: 250rem;
+  margin-bottom: 8rem;
+  padding: $s3;
+  border: 1rem solid $rand;
+  border-radius: $s3;
+  background-color: $grund;
+  pointer-events: auto;
+}
+
+.werkzeugfensterUnten {
+  bottom: auto;
+  top: 100%;
+  margin-bottom: 0;
+  margin-top: 8rem;
+}
+
+.werkzeugfensterRechts {
+  bottom: auto;
+  top: 0;
+  right: auto;
+  left: 100%;
+  margin-bottom: 0;
+  margin-left: 8rem;
+}
+
+.werkzeugfensterLinks {
+  bottom: auto;
+  top: 0;
+  right: 100%;
+  margin-bottom: 0;
+  margin-right: 8rem;
+}
+
+.werkzeugfensterKnoepfe {
+  display: flex;
+  margin-bottom: $s3;
+}
+
+.werkzeugKnopf {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: $s2 $s1;
+  border: 1rem solid $rand;
+  border-radius: $s2;
+  background-color: rgba(255, 255, 255, 0.06);
+  color: $text-1;
+  font-size: $type-xs;
+
+  & + & { margin-left: $s2; }
+  &:hover { background-color: rgba(255, 255, 255, 0.12); }
+}
+
+/* ZWEI KLASSEN IM SELEKTOR, damit das Blau sicher vor dem Grau gewinnt -
+   dieselbe Falle wie beim Fertig-Knopf des Ausrichtens. Gleiches Blau wie
+   die Fangschalter (Vanilla). */
+.werkzeugKnopf.werkzeugKnopfAn {
+  border-color: var(--accentColorNormal);
+  background-color: var(--accentColorNormal);
+  color: #ffffff;
+  font-weight: bold;
+
+  &:hover { background-color: var(--accentColorNormal); }
+}
+
+.werkzeugSymbol {
+  width: 20rem;
+  height: 20rem;
+  margin-bottom: 3rem;
+}
+
+.werkzeugfensterText {
+  @include textPlatz(0 1 auto);
+  font-size: $type-xs;
+  line-height: 1.4;
+  color: $text-2;
+}
+
+.zoningKnopfPaar {
+  display: flex;
+}
+
+.zoningKnopfHaelfte {
+  flex: 1 1 0;
+  justify-content: center;
+  text-align: center;
+
+  & + & { margin-left: $s2; }
+}
+
+.zoningAnleitung {
+  display: flex;
+  align-items: center;
+}
+
+/* Die Anleitung als SVG (Nutzer 21.10.: "durch SVG ersetzen und ordentlich
+   zeichnen") - gestrichelte CSS-Rahmen zeigt Cohtml nicht. */
+.zoningGrafik {
+  flex-shrink: 0;
+  width: 150rem;
+  height: 124rem;
+  margin-right: $s4;
+}
+
+.zoningSchritte {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.zoningSchritt {
+  @include textPlatz(0 1 auto);
+  display: flex;
+  margin-bottom: $s2;
+  font-size: $type-xs;
+  line-height: 1.4;
+  color: $text-2;
+}
+
+.zoningSchrittText {
+  @include textPlatz(1 1 0);
+  min-width: 0;
+}
+
+.zoningSchrittNr {
+  flex-shrink: 0;
+  width: 14rem;
+  margin-right: $s2;
+  font-weight: bold;
+  color: $zuschnitt;
+}
+
+.zoningGroesseZeile {
+  display: flex;
+  align-items: flex-end;
+  margin: $s3 0 $s2;
+}
+
+.zoningMal {
+  margin: 0 $s3 7rem;
+  font-size: $type-md;
+  color: $text-3;
+}
+
+.zoningMeter {
+  @include textPlatz(0 1 auto);
+  margin-bottom: $s2;
+  font-size: $type-sm;
+  color: $text-2;
+}
+
+.zoningHinweisWarn {
+  @include textPlatz(0 1 auto);
+  font-size: $type-sm;
+  color: $hinweis;
+}
+
+.zoningVorlagen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: $s3;
+}
+
+.zoningVorlagenText {
+  margin-right: $s2;
+  font-size: $type-xs;
+  color: $text-3;
+}
+
+.zoningVorlage {
+  margin: 0 $s2 $s2 0;
+  padding: 3rem 9rem;
+  border: 1rem solid $rand;
+  border-radius: 12rem;
+  background-color: rgba(255, 255, 255, 0.06);
+  color: $text-1;
+  font-size: $type-xs;
+
+  &:hover { background-color: rgba(255, 255, 255, 0.12); }
+}
+
+.zoningVorlageNeu {
+  border-style: dashed;
+  border-color: $fahrwege;
+  background-color: transparent;
+  color: $fahrwege;
+}
+
+.zahlenfeld {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Eigene Klasse statt `.label`: deren `flex: 1 1 0` liess die Hoehe in der
+   senkrechten Spalte auf 0 fallen, der Text lief ins Feld (Nutzer 21.10.). */
+.zahlenfeldLabel {
+  flex: 0 0 auto;
+  margin-bottom: 4rem;
+  color: $text-2;
+  font-size: $type-sm;
+}
+
+.zahlenfeldRahmen {
+  display: flex;
+  margin-top: 4rem;
+  border: 1rem solid $rand;
+  border-radius: $s2;
+}
+
+.zahlenfeldEingabe {
+  width: 52rem;
+  padding: 5rem 6rem;
+  border: none;
+  background-color: rgba(0, 0, 0, 0.25);
+  color: #ffffff;
+  font-size: $type-md;
+  font-weight: bold;
+  text-align: center;
+}
+
+.zahlenfeldPfeile {
+  display: flex;
+  flex-direction: column;
+  border-left: 1rem solid $rand;
+}
+
+.zahlenfeldPfeil {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24rem;
+  padding: 0;
+  border: none;
+  background-color: rgba(255, 255, 255, 0.08);
+
+  & + & { border-top: 1rem solid $rand; }
+  &:hover { background-color: rgba(255, 255, 255, 0.16); }
+}
+
+.zahlenfeldGlyph {
+  width: 10rem;
+  height: 10rem;
+  background-color: #ffffff;
+  mask-size: contain;
+  mask-repeat: no-repeat;
+  mask-position: center;
+}
+
 .frageGrund {
   position: absolute;
   top: 0;
@@ -2073,6 +2738,7 @@ $eck-reiter: 9rem;
 }
 
 .frage {
+  max-width: 100%;
   width: 420rem;
   padding: $s6;
   border: 1rem solid $rand;
@@ -2082,6 +2748,7 @@ $eck-reiter: 9rem;
 }
 
 .frageTitel {
+  @include textPlatz(0 1 auto);
   margin-bottom: $s4;
   color: $zuschnitt;
   font-size: $type-md;
@@ -2089,6 +2756,7 @@ $eck-reiter: 9rem;
 }
 
 .frageText {
+  @include textPlatz(0 1 auto);
   margin-bottom: $s3;
   color: $text-2;
   font-size: $type-xs;
@@ -2106,6 +2774,7 @@ $eck-reiter: 9rem;
 }
 
 .frageHakenText {
+  @include textPlatz(1 1 0);
   margin-left: $s3;
   color: $text-3;
   font-size: $type-xs;
@@ -2124,12 +2793,16 @@ $eck-reiter: 9rem;
  */
 .frageKnopfNein,
 .frageKnopfJa {
+  flex-shrink: 0;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: break-word;
   margin-left: $s3;
   padding: $s2 $s5;
   border: none;
   border-radius: $s2;
   font-size: $type-xs;
-  white-space: nowrap;
+  white-space: normal;
   cursor: pointer;
 }
 
@@ -2202,6 +2875,7 @@ $eck-reiter: 9rem;
 }
 
 .artKnopf {
+  flex-shrink: 0;
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -2238,8 +2912,7 @@ $eck-reiter: 9rem;
  * das Raster zu sprengen.
  */
 .artName {
-  overflow: hidden;
-  white-space: nowrap;
+  @include textPlatz(1 1 0, true);
   color: rgba(255, 255, 255, 0.86);
   font-size: var(--fontSizeXS);
 }
@@ -2250,25 +2923,25 @@ $eck-reiter: 9rem;
   border-color: #ffffff;
 }
 
-.artZufahrt  { border-left: 5rem solid #e05a2b; }
-.artEinfahrt { border-left: 5rem solid #4fc3f7; }
-.artAusfahrt { border-left: 5rem solid #f2c14e; }
-.artFussweg  { border-left: 5rem solid #7ed957; }
+.artZufahrt  { border-left: 5rem solid rgba(var(--pltArtZufahrt), 1); }
+.artEinfahrt { border-left: 5rem solid rgba(var(--pltFahrwege), 1); }
+.artAusfahrt { border-left: 5rem solid rgba(var(--pltArtAusfahrt), 1); }
+.artFussweg  { border-left: 5rem solid rgba(var(--pltArtFussweg), 1); }
 /* Dunkles Rot: die Gasse gehoert farblich zur Zufahrt, muss sich aber von
    deren Orange auf einen Blick trennen lassen. */
-.artGasse    { border-left: 5rem solid #bb3552; }
+.artGasse    { border-left: 5rem solid rgba(var(--pltArtGasse), 1); }
 /* Die gerichteten Gassen tragen denselben Ton wie ihre zweispurige
    Verwandte - sie sind dieselbe Sache, nur einspurig. */
-.artGasseEin { border-left: 5rem solid #bb3552; }
-.artGasseAus { border-left: 5rem solid #bb3552; }
+.artGasseEin { border-left: 5rem solid rgba(var(--pltArtGasse), 1); }
+.artGasseAus { border-left: 5rem solid rgba(var(--pltArtGasse), 1); }
 
-.artZufahrt.artAktiv  { background-color: rgba(224, 90, 43, 0.40); }
-.artEinfahrt.artAktiv { background-color: rgba(79, 195, 247, 0.40); }
-.artAusfahrt.artAktiv { background-color: rgba(242, 193, 78, 0.40); }
-.artFussweg.artAktiv  { background-color: rgba(126, 217, 87, 0.40); }
-.artGasse.artAktiv    { background-color: rgba(187, 53, 82, 0.40); }
-.artGasseEin.artAktiv { background-color: rgba(187, 53, 82, 0.40); }
-.artGasseAus.artAktiv { background-color: rgba(187, 53, 82, 0.40); }
+.artZufahrt.artAktiv  { background-color: rgba(var(--pltArtZufahrt), 0.40); }
+.artEinfahrt.artAktiv { background-color: rgba(var(--pltFahrwege), 0.40); }
+.artAusfahrt.artAktiv { background-color: rgba(var(--pltArtAusfahrt), 0.40); }
+.artFussweg.artAktiv  { background-color: rgba(var(--pltArtFussweg), 0.40); }
+.artGasse.artAktiv    { background-color: rgba(var(--pltArtGasse), 0.40); }
+.artGasseEin.artAktiv { background-color: rgba(var(--pltArtGasse), 0.40); }
+.artGasseAus.artAktiv { background-color: rgba(var(--pltArtGasse), 0.40); }
 
 /*
  * DIE OBERGRENZE IST EINE BILDUNTERSCHRIFT, KEIN FUENFTER KNOPF.
@@ -2284,6 +2957,8 @@ $eck-reiter: 9rem;
  * nicht.
  */
 .artZaehler {
+  flex: 0 1 auto;
+  min-width: 0;
   margin-left: $raum-2;
   margin-bottom: $raum-6;
   white-space: nowrap;
@@ -2300,6 +2975,7 @@ $eck-reiter: 9rem;
  * spacing".
  */
 .zugangFehlt {
+  @include textPlatz(0 1 auto);
   width: 100%;
   margin-top: $raum-2;
   color: rgba(242, 193, 78, 0.92);
@@ -2327,6 +3003,10 @@ $eck-reiter: 9rem;
 
    Volle Breite, kein Symbol - so ausdruecklich gewuenscht. */
 .ausrichtKnopf {
+  flex-shrink: 0;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2363,6 +3043,21 @@ $eck-reiter: 9rem;
   display: flex;
   flex-direction: column;
   width: 100%;
+  /* Kopf und Fusszeile stehen, nur die Kacheln laufen (`.inhaltSpalte`). */
+  flex: 0 1 auto;
+  min-height: 0;
+  > * { flex-shrink: 0; }
+}
+
+/*
+ * EIN REITER, DER SELBST LAEUFT (2026-10-15).
+ * Die Liste hat Kopf, Kacheln und Fusszeile; liefe der ganze Inhalt, waeren
+ * die Sync-Knoepfe beim Blaettern weg. Also laeuft nur ihr Kachelbereich.
+ */
+.inhalt.inhaltSpalte {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  overflow: hidden;
 }
 
 .listeLeer {
@@ -2463,12 +3158,13 @@ $eck-reiter: 9rem;
 }
 
 .listeTitelblock {
-  flex-grow: 1;
+  flex: 1 1 0;
   min-width: 0;
   padding-right: $s3;
 }
 
 .listeName {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   padding-bottom: 1rem;
@@ -2497,6 +3193,7 @@ $eck-reiter: 9rem;
 }
 
 .listeNameFeld {
+  flex-shrink: 0;
   width: 100%;
   padding: $s1 $s2;
   border: 1rem solid $fahrwege;
@@ -2507,6 +3204,7 @@ $eck-reiter: 9rem;
 }
 
 .listeUntertitel {
+  @include textPlatz(0 1 auto);
   margin-top: $s1;
   color: $text-4;
 }
@@ -2525,15 +3223,15 @@ $eck-reiter: 9rem;
 
   &:hover { background-color: $flaeche-hell; }
 
-  img { width: 13rem; height: 13rem; }
+  img { flex-shrink: 0; width: 13rem; height: 13rem; }
 }
 
 /* Der Sprung zum Parkplatz ist die haeufigste Handlung - er traegt
    deshalb als einziger Farbe. */
 .listeSymbolFokus {
-  background-color: rgba(79, 195, 247, 0.16);
+  background-color: rgba(var(--pltFahrwege), 0.16);
 
-  &:hover { background-color: rgba(79, 195, 247, 0.28); }
+  &:hover { background-color: rgba(var(--pltFahrwege), 0.28); }
 }
 
 /* --- Belegung ------------------------------------------------------- */
@@ -2553,7 +3251,7 @@ $eck-reiter: 9rem;
 }
 
 .listeBalkenGut { background-color: $gruen; }
-.listeBalkenVoll { background-color: $zuschnitt; }
+.listeBalkenVoll { background-color: $voll; }
 
 /* Solange zu wenig gemessen wurde, faerbt der Balken nichts ein - eine
    gruene Anzeige aus zwei Beobachtungen waere eine Behauptung. */
@@ -2575,6 +3273,7 @@ $eck-reiter: 9rem;
 }
 
 .listeGeldName {
+  @include textPlatz(0 1 auto);
   margin-right: $s3;
   color: $text-3;
 }
@@ -2582,6 +3281,7 @@ $eck-reiter: 9rem;
 /* Ein Regler waere in dieser Kachelbreite unbedienbar: ein Pixel Zugweg
    entspraeche mehr als ein Waehrungsschritt. Zwei Knoepfe treffen immer. */
 .listeSteller {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   border-radius: $s2;
@@ -2589,6 +3289,7 @@ $eck-reiter: 9rem;
 }
 
 .listeStellerKnopf {
+  flex-shrink: 0;
   width: 24rem;
   height: 26rem;
   line-height: 26rem;
@@ -2600,6 +3301,7 @@ $eck-reiter: 9rem;
 }
 
 .listeStellerWert {
+  flex-shrink: 0;
   min-width: 46rem;
   text-align: center;
   color: $gruen;
@@ -2611,10 +3313,12 @@ $eck-reiter: 9rem;
 }
 
 .listeErgebnis {
+  @include textPlatz(0 1 auto);
   font-weight: bold;
 }
 
 .listeJeMonat {
+  @include textPlatz(0 1 auto);
   color: $text-4;
 }
 
@@ -2641,7 +3345,7 @@ $eck-reiter: 9rem;
 }
 
 .listeHinweisGut { background-color: rgba(0, 0, 0, 0.18); }
-.listeHinweisJung { background-color: rgba(79, 195, 247, 0.12); }
+.listeHinweisJung { background-color: rgba(var(--pltFahrwege), 0.12); }
 
 /* Maengel rotieren nicht mit; sie stehen fest, solange sie zutreffen. */
 .listeHinweisMangel { background-color: rgba(242, 114, 92, 0.13); }
@@ -2649,6 +3353,11 @@ $eck-reiter: 9rem;
 /* Ein anklickbarer Ortsname im Satz. Er sieht anklickbar aus, weil er es
    ist: ein Klick waehlt das Gebaeude aus und schickt die Kamera hin. */
 .listeOrt {
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: break-word;
   color: $fahrwege;
   cursor: pointer;
 
@@ -2664,18 +3373,21 @@ $eck-reiter: 9rem;
   .listeFrei { color: $fahrwege; }
 }
 .listeWerkzeuge { display: flex; flex-wrap: wrap; align-items: center; margin-bottom: $s2; }
-.listeSuche { width: 210rem; max-width: 100%; margin: 0 $s3 $s2 0; padding: $s3 $s4;
+.listeSuche { flex-shrink: 0; width: 210rem; max-width: 100%; margin: 0 $s3 $s2 0; padding: $s3 $s4;
   color: #fff; background-color: rgba(0,0,0,0.3); border: 1rem solid $rand;
   border-radius: $s2; font-size: $type-xs; }
-.listeFilter { display: flex; flex-wrap: wrap; }
-.listeTextknopf { border: 1rem solid $rand; border-radius: $s2; padding: $s3 $s4;
+.listeFilter { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.listeTextknopf { flex-shrink: 0; min-width: 0; max-width: 100%;
+  white-space: normal; overflow-wrap: break-word; border: 1rem solid $rand; border-radius: $s2; padding: $s3 $s4;
   margin: 0 $s2 $s2 0; background-color: rgba(255,255,255,0.06); color: rgba(255,255,255,0.85);
   font-size: $type-xs; cursor: pointer;
   &:hover { background-color: rgba(255,255,255,0.14); }
 }
-.listeAktiv { border-color: $fahrwege; background-color: rgba(79,195,247,0.18); color: #fff; }
-.listeSortierung { position: relative; margin-left: auto; }
-.listeSortiermenue { position: absolute; right: 0; top: 100%; z-index: 10; padding: $s2;
+.listeAktiv { border-color: $fahrwege; background-color: rgba(var(--pltFahrwege), 0.18); color: #fff; }
+.listeSortierung { max-width: 100%; position: relative; margin-left: auto; }
+/* Stelle nur im Rueckfall; sonst setzt der Aufklapper sie (rahmen.tsx). */
+.listeSortiermenueVorOrt { position: absolute; right: 0; top: 100%; }
+.listeSortiermenue { z-index: 10; padding: $s2; overflow-y: auto;
   background-color: var(--panelColorDark); backdrop-filter: var(--panelBlur);
   border: 1rem solid $rand; border-radius: $eck-innen; min-width: 160rem;
   .listeTextknopf { display: block; width: 100%; text-align: left; }
@@ -2685,8 +3397,17 @@ $eck-reiter: 9rem;
   strong { color: $fahrwege; margin-right: $s4; }
   span { margin-right: $s3; }
   .listeTextknopf { margin: 0 $s2; }
+
+  > span { @include textPlatz; }
 }
 .listeScroll { max-height: 420rem; overflow-y: auto; overflow-x: hidden; }
+/* Im festen Rahmen schrumpft der Kachelbereich als einziger Teil der Liste
+   (Kopf und Fusszeile stehen, siehe `.listeRahmen`). */
+.listeRahmen > .listeScroll { flex: 0 1 auto; min-height: 0; }
+/* Hochkant bei grossem Text laeuft die ganze Liste, nicht nur die Kacheln
+   (28.10.2026, siehe liste.tsx `ganzLaufen`). */
+.listeRahmen.listeRahmenLaeuft { overflow-x: hidden; overflow-y: auto; }
+.listeRahmen.listeRahmenLaeuft > .listeScroll { flex: 0 0 auto; max-height: none; overflow: visible; }
 .listeGitter { align-content: flex-start; }
 .listeZelle { flex-basis: 33.333%; min-width: 320rem; }
 .listeKachel { background-color: $flaeche; border-color: $rand; border-radius: $eck-innen; }
@@ -2694,12 +3415,12 @@ $eck-reiter: 9rem;
 .listeKopfzeile { margin-bottom: $s3; }
 .listeName { max-width: 100%; padding: 0; background-color: transparent; border: none;
   font-size: $type-marke; text-align: left; }
-.listeNameText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.listeNameText { @include textPlatz(1 1 0); text-overflow: ellipsis; }
 .listeNameStift { flex-shrink: 0; }
 .listeUntertitel, .listeJeMonat { color: rgba(255,255,255,0.62); }
 .listeSymbol { border: 1rem solid $rand; color: #fff; font-size: $type-marke; }
-.listeBearbeiten { width: auto; padding: 0 $s3; font-size: $type-xs; }
-.listeFastVoll { color: $zuschnitt; }
+.listeBearbeiten { min-width: 0; max-width: 100%; width: auto; padding: 0 $s3; font-size: $type-xs; }
+.listeFastVoll { color: $voll; }
 .listeGeldzeile { flex-wrap: wrap; margin-top: $s3; }
 .listeGeldName { color: rgba(255,255,255,0.72); }
 .listeErgebnisBlock { margin-left: $s3; }
@@ -2707,8 +3428,8 @@ $eck-reiter: 9rem;
 .listeHinweis { padding: $s3; margin-top: $s3; }
 .listeHinweisJung { background-color: rgba(0,0,0,0.18); }
 .listeOrt { padding: 0; border: none; background-color: transparent; font: inherit; text-align: left; }
-.listeGebuehr { display: flex; align-items: center; margin-right: $s2; }
-.listeGebuehrSchiene { position: relative; width: 84rem; height: 26rem; margin: 0 $s4 0 $s2;
+.listeGebuehr { flex-shrink: 0; display: flex; align-items: center; margin-right: $s2; }
+.listeGebuehrSchiene { flex-shrink: 0; position: relative; width: 84rem; height: 26rem; margin: 0 $s4 0 $s2;
   cursor: pointer; }
 .listeGebuehrBett { position: absolute; top: 10rem; left: 0; right: 0; height: 6rem;
   background-color: rgba(255,255,255,0.18); border-radius: 3rem; }
@@ -2716,13 +3437,13 @@ $eck-reiter: 9rem;
   background-color: var(--accentColorNormal); }
 .listeGebuehrGriff { position: absolute; top: 7rem; width: 12rem; height: 12rem;
   margin-left: -6rem; border-radius: 6rem; background-color: #fff; }
-.listeGebuehrEingabe { width: 34rem; padding: $s2; color: #fff; text-align: center;
+.listeGebuehrEingabe { flex-shrink: 0; width: 34rem; padding: $s2; color: #fff; text-align: center;
   background-color: rgba(0,0,0,0.32); border: 1rem solid $rand; border-radius: $s2;
   font-size: $type-xs; }
-.listeGebuehrEinheit { min-width: 22rem; margin-left: $s2; color: rgba(255,255,255,0.72); }
+.listeGebuehrEinheit { @include textPlatz; margin-left: $s2; color: rgba(255,255,255,0.72); }
 .listeEingabeFehler { border-color: $melden; }
 .listeSeiten { display: flex; justify-content: center; align-items: center; padding-top: $s2;
-  span { margin: 0 $s4; } }
+  span { @include textPlatz; margin: 0 $s4; } }
 .listeRahmen button[disabled] { opacity: 0.35; cursor: default; }
 .listeRahmen button:focus, .listeRahmen input:focus, .listeGebuehrSchiene:focus {
   border-color: $fahrwege; outline: 1rem solid $fahrwege;
@@ -2731,31 +3452,41 @@ $eck-reiter: 9rem;
 /* Suche und Sortieren rechts im Kopf; jede Note blaettert fuer sich. */
 .listeKopf { flex-wrap: wrap; }
 .listeKopfAktionen { display: flex; flex: 1 1 620rem; justify-content: flex-end; flex-wrap: wrap;
-  align-items: center; margin-left: 0; padding-left: $s4; }
+  align-items: center; margin-left: 0; padding-left: $s4;
+  /* Nie breiter als die Zeile (28.10.2026): hochkant bei 150 % Text lief
+     sie samt Suchfeld 39 px ueber den Rand (Pruefstand Tests/UiLayout). */
+  min-width: 0; max-width: 100%; box-sizing: border-box; }
 .listeKopfAktionen .listeSortierung { margin-left: 0; }
 .listeKopfAktionen .listeSuche { width: 120rem; margin: 0; border: none; background-color: transparent; }
 .listeKopfAktionen .listeFilter { justify-content: flex-end; }
-.listeSuchfeld { display: flex; align-items: center; margin-right: $s3;
+.listeSuchfeld { display: flex; align-items: center; margin-right: $s3; min-width: 0; max-width: 100%; box-sizing: border-box;
   border: 1rem solid $rand; border-radius: $s2; background-color: rgba(0,0,0,0.3);
-  span { padding-left: $s3; color: rgba(255,255,255,0.65); white-space: nowrap; }
+  /* Die Beschriftung bleibt ein Wort; nachgeben darf das Eingabefeld
+     (sonst brach "Search" bei 150 % Buchstabe fuer Buchstabe um). */
+  span { padding-left: $s3; color: rgba(255,255,255,0.65); flex: 0 0 auto; white-space: nowrap; }
+  .listeSuche { flex: 1 1 0; min-width: 40rem; }
 }
-.listeUebersicht { flex: 0 0 auto; }
-.listeUebersicht strong { white-space: nowrap; }
-.listeKopfAktionen .listeTextknopf { white-space: nowrap; margin-bottom: 0; }
+.listeUebersicht { flex: 0 0 auto; max-width: 100%; }
+.listeUebersicht strong { @include textPlatz; }
+/* Text in einem Knopf bricht um, statt den Knopf ueber den Rand zu
+   schieben ("Synchronize all" lag hochkant ausserhalb des Panels). */
+.listeKopfAktionen .listeTextknopf { white-space: normal; max-width: 100%; margin-bottom: 0; }
 .listeKopfAktionen .listeSortierung { flex: 0 0 auto; }
 .listeInfosteuerung { padding-top: $s3; padding-bottom: 0; }
-.listeSummen { white-space: normal; }
-.listeErgebnis, .listeBalkenZeile, .listeNotizKopf span { white-space: nowrap; }
-.listeErgebnisBlock { flex-shrink: 0; }
-.listeNotiz .listeHinweis > div { flex: 1 1 0; min-width: 0; }
+.listeSummen { @include textPlatz; }
+.listeBalkenZeile > div:not(.listeLuecke) { @include textPlatz; }
+.listeNotizKopf > span { @include textPlatz(1 1 0); }
+.listeErgebnisBlock { flex: 0 1 auto; min-width: 0; }
+.listeHinweis > div { @include textPlatz(1 1 0); }
+.listeHinweis > div > span { @include textPlatz; }
 
 .listeNotiz { margin-top: $s3; background-color: rgba(0,0,0,0.18); border-radius: $s2; }
 .listeNotizKopf { display: flex; align-items: center; justify-content: space-between;
   padding: $s1 $s2; color: rgba(255,255,255,0.66); font-size: $type-xs; }
-.listeNotizPfeil { width: 22rem; height: 20rem; padding: 0; border: none;
+.listeNotizPfeil { flex-shrink: 0; width: 22rem; height: 20rem; padding: 0; border: none;
   border-radius: $s2; background-color: transparent; color: $fahrwege; cursor: pointer;
   font-size: $type-marke;
-  &:hover { background-color: rgba(79,195,247,0.18); }
+  &:hover { background-color: rgba(var(--pltFahrwege), 0.18); }
 }
 .listeNotiz .listeHinweis { margin-top: 0; background-color: transparent; }
 
@@ -2880,6 +3611,10 @@ $eck-reiter: 9rem;
 }
 
 .werkzeugKnopf {
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: break-word;
   padding: 4rem 10rem;
   margin-right: $s2;
   margin-bottom: $s2;
@@ -2888,7 +3623,7 @@ $eck-reiter: 9rem;
   background-color: $flaeche;
   color: $text-1;
   font-size: $type-sm;
-  white-space: nowrap;
+  white-space: normal;
   text-align: left;
   cursor: pointer;
 
@@ -2913,6 +3648,8 @@ $eck-reiter: 9rem;
  * er stellt nur ein.
  */
 .autoZufahrt {
+  flex-shrink: 0;
+  max-width: 100%;
   display: flex;
   align-items: center;
   align-self: flex-start;
@@ -2923,10 +3660,11 @@ $eck-reiter: 9rem;
   background-color: $flaeche;
   color: $text-2;
   font-size: $type-sm;
-  white-space: nowrap;
   cursor: pointer;
 
   &:hover { background-color: $flaeche-hell; }
+
+  > span:first-child { @include textPlatz(0 1 auto); }
 }
 
 /**
@@ -2936,6 +3674,10 @@ $eck-reiter: 9rem;
  * die Zeile bleibt ruhig, wenn sich nur der Zustand aendert.
  */
 .schalterWort {
+  /* "An"/"Aus" ist ein Wert, kein Text zum Umbrechen - gebrochen stand
+     im Spiel "Of / f" da (2026-10-15). */
+  flex-shrink: 0;
+  white-space: nowrap;
   margin-left: $s3;
   font-weight: bold;
   color: $text-3;
@@ -2971,16 +3713,25 @@ $eck-reiter: 9rem;
   text-align: center;
 }
 .listeSchleierTitel {
+  @include textPlatz;
+  max-width: 100%;
   margin-bottom: $s2;
   color: $melden;
   font-size: $type-marke;
   font-weight: bold;
 }
 .listeSchleierText {
+  @include textPlatz;
+  max-width: 100%;
   margin-bottom: $s3;
   color: rgba(255, 255, 255, 0.85);
 }
 .listeSchleierKnopf {
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: break-word;
   padding: $s2 $s4;
   border: 1rem solid $hinweis;
   border-radius: $s2;
@@ -3035,6 +3786,7 @@ $eck-reiter: 9rem;
      Kopf und Text sonst nebeneinander (Screenshot 2026-09-25). */
   transform: translateX(-50%);
   min-width: 300rem;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3049,7 +3801,7 @@ $eck-reiter: 9rem;
   font-family: var(--fontFamily);
   font-size: var(--fontSizeM);
   text-align: center;
-  white-space: nowrap;
+  white-space: normal;
   box-sizing: border-box;
   pointer-events: none;
 }
@@ -3059,14 +3811,59 @@ $eck-reiter: 9rem;
  * Farbiger Rand: der Nutzer hat die erste Fassung "nicht offensichtlich
  * genug" genannt.
  */
+/* Der Sync haengt: rot umrandet und klickbar - der Klick meldet es,
+   X oder Rechtsklick schliesst. */
+.syncHaengt {
+  border: 2rem solid $melden;
+  pointer-events: auto;
+  padding-right: $s6 + 24rem;
+}
+.syncHaengtFlaeche {
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background-color: rgba(0, 0, 0, 0);
+  border: none;
+  padding: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+
+  &:hover { background-color: rgba(242, 114, 92, 0.14); }
+}
+.syncHaengtZu {
+  flex-shrink: 0;
+  position: absolute;
+  top: 6rem;
+  right: 6rem;
+  width: 24rem;
+  height: 24rem;
+  padding: 3rem;
+  background-color: rgba(0, 0, 0, 0);
+  border: none;
+  border-radius: $eck-panel;
+  cursor: pointer;
+  pointer-events: auto;
+
+  img { width: 100%; height: 100%; }
+  &:hover { background-color: rgba(255, 255, 255, 0.12); }
+}
+
 .syncFertig {
   border: 2rem solid $fahrwege;
   pointer-events: auto;
   cursor: pointer;
 
-  &:hover { background-color: rgba(79, 195, 247, 0.12); }
+  &:hover { background-color: rgba(var(--pltFahrwege), 0.12); }
 }
 .syncTitel {
+  @include textPlatz(0 1 auto);
+  max-width: 100%;
   color: $text-1;
 }
 
@@ -3089,11 +3886,14 @@ $eck-reiter: 9rem;
 /* "Parking Lot Tool:" - gleiche Groesse wie die Meldung, fett und in der
    Akzentfarbe: eine Kopfzeile, kein Kleingedrucktes. */
 .syncMod {
+  @include textPlatz(0 1 auto);
+  max-width: 100%;
   margin-bottom: $s2;
   color: $fahrwege;
   font-weight: bold;
 }
 .syncBalken {
+  flex-shrink: 0;
   /* Im Spaltenlayout zentriert - ohne das schrumpft der Balken auf 0. */
   align-self: stretch;
   height: $s2;
@@ -3116,6 +3916,7 @@ $eck-reiter: 9rem;
  */
 .tabArbeit.tabArbeit { color: $hinweis; border-bottom: 2rem solid $hinweis; }
 .tabZaehler {
+  flex-shrink: 0;
   display: inline-block;
   min-width: 16rem;
   height: 16rem;
@@ -3129,4 +3930,117 @@ $eck-reiter: 9rem;
   line-height: 16rem;
   text-align: center;
   vertical-align: middle;
+}
+
+/* TEILEN unter dem Ausrichten (2026-10-08).
+   Die Knoepfe sind `.ausrichtKnopf` - dieselben wie "Reset alignment".
+   Hier nur, was die Zeile mit Zustand zusaetzlich braucht. */
+
+/* "2 areas": ein Abzeichen, kein Knopf. Zuschnitt-Orange als zarter Grund,
+   damit es zur Spalte gehoert und sich vom Knopf daneben unterscheidet. */
+.teilungAbzeichen {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin-top: $s2;
+  margin-right: $s2;
+  padding: 3rem $s4;
+  border-radius: $s2;
+  background-color: rgba(var(--pltZuschnitt), 0.16);
+  color: $zuschnitt;
+  font-size: $type-sm;
+  font-weight: bold;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+/* Zwei Knoepfe neben dem Abzeichen teilen sich den Rest der Zeile. */
+.ausrichtReihe .teilungNeben {
+  flex: 1 0 0;
+  width: auto;
+  min-width: 0;
+  margin-left: $s2;
+}
+
+.ausrichtReihe .teilungAbzeichen + .teilungNeben {
+  margin-left: 0;
+}
+
+/*
+ * ZU KLEIN FUER EINE BUCHTREIHE (2026-10-13). Der Bauknopf traegt den Grund
+ * in Hinweisgelb ($hinweis = es wartet etwas), der Nebentext darf umbrechen:
+ * die Loesung ist laenger als "Enter". Der Randstrassen-Schalter blinkt.
+ */
+.aktionZuKlein.aktionZuKlein {
+  height: auto;
+  min-height: 54rem;
+  border: 1rem solid $hinweis;
+  background-color: $hinweis;
+  color: #1f1a08;
+  cursor: default;
+
+  &:hover { background-color: $hinweis; }
+  img { opacity: 0.55; }
+  .aktionName { white-space: normal; }
+  .aktionNebentext { white-space: normal; color: rgba(31, 26, 8, 0.75); }
+}
+
+@keyframes schalterBlinken {
+  0%   { background-color: rgba(242, 201, 76, 0); }
+  100% { background-color: rgba(242, 201, 76, 0.32); }
+}
+.schalterBlinkt.schalterBlinkt {
+  border-radius: 4rem;
+  animation: schalterBlinken 0.7s ease-in-out infinite alternate;
+
+  .label { color: $hinweis; }
+}
+
+/* ======================================================= REITERAUSWAHL */
+/*
+ * Hochkant bei grossem Text (2026-10-15): der aktive Reiter mit Pfeil, die
+ * Liste klappt ueber den `Aufklapper` darunter auf. Sie liegt ausserhalb
+ * des Panels und erbt dessen Schrift nicht - deshalb steht sie hier.
+ */
+.reiterWahlHuelle {
+  position: relative;
+  display: flex;
+}
+
+.reiterWahl {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+}
+
+.reiterWahlName {
+  @include textPlatz(0 1 auto, true);
+}
+
+.reiterListe {
+  z-index: 20;
+  padding: $s2;
+  overflow-y: auto;
+  background-color: var(--panelColorDark);
+  backdrop-filter: var(--panelBlur);
+  border: 1rem solid $rand;
+  border-radius: $eck-innen;
+  font-family: var(--fontFamily);
+  color: $text-1;
+
+  .tab {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    margin: 0 0 $s1 0;
+    white-space: normal;
+  }
+}
+
+.reiterListeVorOrt {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  width: 100%;
 }

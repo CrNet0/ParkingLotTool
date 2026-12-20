@@ -104,7 +104,8 @@ namespace ParkingLotTool.Geometry.Zellen
                 // Material und Rolle, aber nicht dieselbe CS2-Flaeche. Ohne
                 // diese vorab gesetzte Grenze wuerden sie wieder zum Ring.
                 if (erste.Material == zweite.Material
-                    && Rollengruppe(erste.Art) == Rollengruppe(zweite.Art)
+                    && (erste.GemeinsamerBoden && zweite.GemeinsamerBoden
+                        || Rollengruppe(erste.Art) == Rollengruppe(zweite.Art))
                     && erste.Flaechenabschnitt == zweite.Flaechenabschnitt)
                     komponenten.Vereinige(erste.Id, zweite.Id);
             }
@@ -115,7 +116,9 @@ namespace ParkingLotTool.Geometry.Zellen
             {
                 var zellliste = gruppe.ToList();
                 var randkanten = Randkanten(zellliste);
-                var ringe = ZieheRinge(randkanten);
+                // Geschlossene Hin-und-zurueck-Kanten haben exakt keine Flaeche.
+                // Sie sind kein Materialring; keine Epsilon-Aufweitung.
+                var ringe = ZieheRinge(randkanten).Where(r => r.Vorzeichenflaeche != 0).ToList();
                 var aussenringe = ringe
                     .Where(ring => ring.Vorzeichenflaeche > 0)
                     .ToList();
@@ -203,6 +206,7 @@ namespace ParkingLotTool.Geometry.Zellen
         private static List<GerichteteKante> Randkanten(IReadOnlyList<Zelle> zellen)
         {
             var offen = new Dictionary<KantenSchluessel, GerichteteKante>();
+            Dictionary<KantenSchluessel, List<GerichteteKante>> mehrfach = null;
             foreach (var zelle in zellen)
                 for (var i = 0; i < zelle.Polygon.Anzahl; i++)
                 {
@@ -210,10 +214,28 @@ namespace ParkingLotTool.Geometry.Zellen
                         zelle.Polygon.Knoten(i),
                         zelle.Polygon.Knoten(i + 1),
                         zelle.Polygon.Linie(i));
-                    if (!offen.Remove(kante.Schluessel))
+                    if (!offen.TryGetValue(kante.Schluessel, out var vorher))
                         offen.Add(kante.Schluessel, kante);
+                    else if (vorher.Von.Id == kante.Nach.Id)
+                    {
+                        if (mehrfach != null && mehrfach.TryGetValue(kante.Schluessel, out var weitere)
+                            && weitere.Count > 0) weitere.RemoveAt(weitere.Count - 1);
+                        else offen.Remove(kante.Schluessel);
+                    }
+                    else
+                    {
+                        // Nur gegenlaeufige Innenkanten heben sich auf.
+                        // Lot201905 hat einen 32-Mikrometer-Streifen mit
+                        // gleicher Laufrichtung; XOR oeffnete dessen Rand.
+                        mehrfach ??= new Dictionary<KantenSchluessel, List<GerichteteKante>>();
+                        if (!mehrfach.TryGetValue(kante.Schluessel, out var weitere))
+                            mehrfach.Add(kante.Schluessel, weitere = new List<GerichteteKante>());
+                        weitere.Add(kante);
+                    }
                 }
-            return offen.Values.ToList();
+            var rand = offen.Values.ToList();
+            if (mehrfach != null) rand.AddRange(mehrfach.Values.SelectMany(kanten => kanten));
+            return rand;
         }
 
         private static List<Ring> ZieheRinge(IReadOnlyList<GerichteteKante> kanten)
@@ -248,7 +270,11 @@ namespace ParkingLotTool.Geometry.Zellen
                     if (kante.Nach.Id == startknoten) break;
                     List<int> kandidaten;
                     if (!ausgehend.TryGetValue(kante.Nach.Id, out kandidaten))
-                        throw new InvalidOperationException("Ein Materialrand ist offen.");
+                        throw new InvalidOperationException(
+                            "Ein Materialrand ist offen. Stelle "
+                            + $"({kante.Nach.Punkt.X:F3}/{kante.Nach.Punkt.Y:F3}), "
+                            + $"ankommend von ({kante.Von.Punkt.X:F3}/"
+                            + $"{kante.Von.Punkt.Y:F3}).");
                     var naechste = kandidaten.Where(unbenutzt.Contains).ToList();
                     /*
                      * MEHRERE FORTSETZUNGEN SIND EIN KNEIFPUNKT, KEIN FEHLER.

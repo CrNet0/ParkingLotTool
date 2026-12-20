@@ -43,6 +43,8 @@ namespace ParkingLotTool.Tools
         private long _editBaselineSignature;
         private bool _editParkingFeeKnown;
         private int _editParkingFee;
+        /** Ohne Personal (Issue #23) wandert mit wie die Gebuehr. */
+        private bool _editOhnePersonal;
         private bool _editBuildingEconomyEnabled;
         private bool _replacementEconomyTransferred;
 
@@ -72,6 +74,23 @@ namespace ParkingLotTool.Tools
         private float _speicherSeit;
 
         internal bool IsEditing => _editLot != Entity.Null;
+
+        /**
+         * EDIT IST ERST OFFEN, WENN DIE ERSTE VORSCHAU STEHT (Nutzer 20.10.).
+         *
+         * Das Panel zeigt die Werte des Bauzettels sofort, die Vorschau eines
+         * grossen Parkplatzes braucht aber Sekunden (458 Buchten: 4,7 s). Wer
+         * in dieser Zeit klickt, baut ins Leere. Solange deckt eine Sperre das
+         * Panel ab. Abgeleitet, nicht nur gemerkt: ohne laufende oder
+         * anstehende Rechnung faellt sie von selbst weg und kann nie haengen.
+         * Erst nach einer Viertelsekunde, damit kleine Parkplaetze nicht flackern.
+         */
+        private bool _editOeffnet;
+        private float _editOeffnetSeit;
+
+        internal bool EditOeffnetNoch => IsEditing && _editOeffnet
+            && (_layoutDirty || _buildTask != null)
+            && UnityEngine.Time.realtimeSinceStartup - _editOeffnetSeit > 0.25f;
 
         private void InitializeEditing()
         {
@@ -183,6 +202,7 @@ namespace ParkingLotTool.Tools
         /** Wird im ersten Werkzeugframe nach dem UI-Klick ausgefuehrt. */
         private bool TryBeginPendingEdit()
         {
+            if (_pendingEditLot != Unity.Entities.Entity.Null) EntferneSurfacePreview("Edit-Start");
             if (_pendingEditLot == Entity.Null) return false;
             var lot = _pendingEditLot;
             _pendingEditLot = Entity.Null;
@@ -242,6 +262,7 @@ namespace ParkingLotTool.Tools
                 _worldPoints.Add(points[i]);
                 _points.Add(points[i].xz);
             }
+            LadeKurvenAusZettel(lot);
             _entrances.AddRange(entrances);
             _closed = true;
             _polygonTouched = true;
@@ -255,6 +276,7 @@ namespace ParkingLotTool.Tools
             if (_editParkingFeeKnown)
                 _editParkingFee = EntityManager
                     .GetComponentData<ParkingLotEconomyData>(lot).ParkingFee;
+            _editOhnePersonal = ParkingLotPersonal.Ohne(EntityManager, lot);
             _editBuildingEconomyEnabled = HasEnabledCompanion(lot);
             PruefeBauzettelUebernahme(receipt, entrances);
 
@@ -262,6 +284,8 @@ namespace ParkingLotTool.Tools
             {
                 var hidden = HideVisibleParts(lot);
                 PublishEntranceState();
+                _editOeffnet = true;
+                _editOeffnetSeit = UnityEngine.Time.realtimeSinceStartup;
                 _uiSystem?.SetStatus(ParkingLotTexte.T("editMode.editingParkingLotCancelRestoresThe"));
                 Mod.log.Info("PLT-Bearbeiten: Einstieg Lot " + lot.Index
                     + " über Infofenster; " + hidden.Areas + " Flächen und "
@@ -351,6 +375,7 @@ namespace ParkingLotTool.Tools
                 return true;
             }
             if (_editParkingFeeKnown) _replacementEconomyTransferred = true;
+            UebertrageOhnePersonal(_replacementNewLot);
             if (_editBuildingEconomyEnabled
                 && !HasEnabledCompanion(_replacementNewLot))
             {
@@ -399,6 +424,7 @@ namespace ParkingLotTool.Tools
                 : Entity.Null;
             TransferVegetation(old, next, carrier);
             var abrissLot = _bauarbeiter && _erhalteneNetzteile.Count > 0 ? HintergrundBesitzanker(old,next,alterTraeger) : old;
+            ParkingLotAbriss.Sichern(EntityManager, abrissLot);
             EntityManager.AddComponent<Deleted>(abrissLot);
             /*
              * `Hidden` DARF NICHT EINFACH VERGESSEN WERDEN.
@@ -431,7 +457,7 @@ namespace ParkingLotTool.Tools
             if (EntityManager.HasComponent<ParkingLotOffenerErsatz>(old)) EntityManager.RemoveComponent<ParkingLotOffenerErsatz>(old);
             if (EntityManager.HasBuffer<ParkingLotRueckweganschluss>(old)) EntityManager.RemoveComponent<ParkingLotRueckweganschluss>(old);
             if (EntityManager.HasBuffer<ParkingLotStufeAKnoten>(old)) EntityManager.RemoveComponent<ParkingLotStufeAKnoten>(old);
-            if (EntityManager.HasComponent<ParkingLotStufeAPrefab>(old)) EntityManager.RemoveComponent<ParkingLotStufeAPrefab>(old);
+            ParkingLotStufeA.VergissPrefab(EntityManager, old);
             // Der Hintergrund meldet sie selbst im exklusiven Bild an.
             if (!_bauarbeiter && _erhalteneNetzteile.Count > 0)
                 Mod.log.Info("PLT-Bearbeiten: " + MeldeErhalteneNetzteileAn()
@@ -540,7 +566,11 @@ namespace ParkingLotTool.Tools
             {
                 if (EntityManager.HasComponent<Temp>(_replacementNewLot))
                     applyMode = ApplyMode.Clear;
-                else EntityManager.AddComponent<Deleted>(_replacementNewLot);
+                else
+                {
+                    ParkingLotAbriss.Sichern(EntityManager, _replacementNewLot);
+                    EntityManager.AddComponent<Deleted>(_replacementNewLot);
+                }
             }
             if (_replacementNewCarrier != Entity.Null
                 && EntityManager.Exists(_replacementNewCarrier)
@@ -662,13 +692,24 @@ namespace ParkingLotTool.Tools
             _zoningErhalten = false;
             _uiSystem?.ClearBuildReceiptTemplate();
             _editLot = Entity.Null;
+            _editOeffnet = false;
             _replacementNewLot = Entity.Null;
             _replacementNewCarrier = Entity.Null;
             _editBaselinePending = false;
             _editBaselineSignature = long.MinValue;
             _editParkingFeeKnown = false;
+            _editOhnePersonal = false;
             _editBuildingEconomyEnabled = false;
             _replacementEconomyTransferred = false;
+        }
+
+        /** Idempotent: der Neubau bekommt "ohne Personal", wenn das alte Lot es hatte. */
+        private void UebertrageOhnePersonal(Entity neu)
+        {
+            if (!_editOhnePersonal || neu == Entity.Null || !EntityManager.Exists(neu)
+                || EntityManager.HasComponent<ParkingLotOhnePersonal>(neu)) return;
+            EntityManager.AddComponent<ParkingLotOhnePersonal>(neu);
+            Mod.log.Info("PLT-Personal: Lot " + neu.Index + " uebernimmt 'ohne Personal' vom Vorgaenger.");
         }
 
         internal void CancelEditingForShutdown()
@@ -686,8 +727,31 @@ namespace ParkingLotTool.Tools
         {
             if (start)
             {
+                EntferneSurfacePreview("Speicherstart");
                 _speicherLaeuft = true;
                 _speicherSeit = UnityEngine.Time.realtimeSinceStartup;
+                if (!IsEditing) return;
+                /*
+                 * FERTIGER NEUBAU WIRD UEBERNOMMEN, NICHT ZURUECKGENOMMEN (16.10.).
+                 *
+                 * Gemessen: F5 eine Sekunde nach dem Bauen. Der neue Parkplatz
+                 * stand vollstaendig (Apply, Wirtschaft gemessen), die Uebernahme
+                 * waere im naechsten Bild gekommen. Der Abbruch riss ihn wieder
+                 * ab und schickte den alten Parkplatz in den Rueckweg - der an
+                 * den inzwischen von CS2 ersetzten Stadtstrassenknoten scheiterte
+                 * und den Parkplatz sperrte. Ein Rueckgaengigmachen eines fertigen
+                 * Baus ist der falsche Weg: ist die Uebernahme jetzt moeglich,
+                 * geschieht sie sofort; der alte Parkplatz geht an den Aufraeumer,
+                 * dessen Abrissabsicht das Speichern uebersteht. Nur ein noch
+                 * nicht fertiger Neubau wird wie bisher abgebrochen.
+                 */
+                if (_replacementNewLot != Entity.Null && PollReplacementCommit() && !IsEditing)
+                {
+                    ParkingLotSchrittmarke.Setze("Bearbeiten vor dem Speichern uebernommen: " + saveName);
+                    Mod.log.Info("PLT-Bearbeiten: Speichern von " + saveName
+                        + " - fertiger Neubau vorher uebernommen statt zurueckgenommen.");
+                    return;
+                }
                 if (!IsEditing) return;
                 _editNachSpeichern = _editLot;
                 AbortEdit("Speichern von " + saveName,
@@ -725,7 +789,10 @@ namespace ParkingLotTool.Tools
             Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
         {
             if (_bauarbeiter) return;
+            VergissKurvendiagnose();
+            EntferneSurfacePreview("Laden");
             base.OnGamePreload(purpose, mode);
+            _baumzieleNachLadenGeprueft = false;
             _pendingEditLot = Entity.Null;
             _editNachSpeichern = Entity.Null;
             _speicherLaeuft = false;
@@ -764,11 +831,12 @@ namespace ParkingLotTool.Tools
                 MedianWidth = _uiSystem?.AktuelleMedianbreite ?? settings.Md,
                 GreenMedian = _uiSystem?.MittelgruenAn ?? settings.Md > 0,
                 CrossBays = _uiSystem?.AktuelleQuerbuchten
-                    ?? (settings.Cr / settings.Sw - (settings.Qk ? 2 : 0)),
+                    ?? (System.Math.Abs(settings.Cr) / settings.Sw - (settings.Qk ? 2 : 0)),
                 SurfaceRoadOn = _uiSystem?.FlaecheStrasseAn ?? true,
                 SurfaceDecorationOn = _uiSystem?.FlaecheDekoAn ?? true,
                 SurfaceApronOn = _uiSystem?.VorflaecheAn ?? true,
                 BayIcons = _uiSystem?.Buchtsymbole ?? true,
+                Kurven = KurvenzettelFuerBau(),
                 ZoningWinkelmodus = ZoningWinkelmodus,
                 ZoningReglerwinkel = ZoningReglerwinkel,
                 ZoningAussentiefeVorwahl = ZoningTiefeVorwahl,

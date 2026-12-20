@@ -163,7 +163,39 @@ namespace ParkingLotTool.Geometry.Zellen
             var a = polygon.Knoten(index - 1).Punkt;
             var b = polygon.Knoten(index).Punkt;
             var c = polygon.Knoten(index + 1).Punkt;
-            return Kreuz(b - a, c - b) < 0;
+            /*
+             * EIN GESTRECKTER PUNKT IST KEINE REFLEXECKE.
+             *
+             * Ein Punkt genau auf einer geraden Kante (der Nutzer setzt ihn,
+             * um dort einen Schnitt anzusetzen) hat 180 Grad. Nach der
+             * Drehung in den Reihenrahmen ergibt das Kreuzprodukt aber nicht
+             * 0, sondern einen Rest um -1e-13 - die Ecke galt als Reflex, die
+             * Zerlegung verlaengerte die Kante in sich selbst und warf "A
+             * sub-surface is not counter-clockwise". Gemessen mit `--teilen`
+             * (2026-10-08): 18 Wuerfe beim reinen Ausrichten von Rechteck und
+             * L-Form mit gestreckten Punkten. Relativ zur Kantenlaenge, damit
+             * die Schwelle ein Winkel ist (1e-9 rad), keine Flaeche.
+             */
+            var ab = b - a;
+            var bc = c - b;
+            var kreuz = Kreuz(ab, bc);
+            if (kreuz >= -1e-9 * Laenge(ab) * Laenge(bc)) return false;
+            /*
+             * FAST GERADE IST AUCH GERADE (Preview-Bericht 6T8J, 2026-10-10).
+             *
+             * Ein eingerasteter Punkt auf einer geraden Kante lag 3,6 mm
+             * daneben (Knick 0,0034 Grad). Als Reflexecke verlaengerte die
+             * Zerlegung die Kante fast in sich selbst: ein 3,6 mm schmaler
+             * Splitter, darin ein Teil aus zwei Ecken - "A polygon needs at
+             * least three corners", keine Vorschau. Weniger als 1 cm neben
+             * der Verbindung der Nachbarn und unter 0,06 Grad Knick zaehlt
+             * deshalb als gerade; CS2 verwirft ohnehin alles unter 0,2 m.
+             * Beides zugleich, damit kurze Kanten mit echtem Knick Reflex
+             * bleiben.
+             */
+            var abweichung = -kreuz / Laenge(c - a);
+            var winkel = -kreuz / (Laenge(ab) * Laenge(bc));
+            return !(abweichung < 0.01 && winkel < 1e-3);
         }
 
         internal static bool IstKonvex(Polygon polygon)
@@ -221,8 +253,9 @@ namespace ParkingLotTool.Geometry.Zellen
         {
             var x = 0.0;
             var y = 0.0;
-            foreach (var punkt in polygon.Punkte)
+            for (var i = 0; i < polygon.Anzahl; i++)
             {
+                var punkt = polygon.Ecken[i].Knoten.Punkt;
                 x += punkt.X;
                 y += punkt.Y;
             }

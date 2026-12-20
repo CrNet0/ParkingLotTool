@@ -116,8 +116,9 @@ namespace ParkingLotTool.Tools
             _besitzer = Entity.Null;
             if (!EntityManager.Exists(besitzer))
             {
-                Mod.log.Warn("PLT-Flaechenwache: der Besitzer existiert nicht "
-                    + "mehr - nichts zu vergleichen.");
+                // Abgerissen (Bulldozer, Deinstallation) - kein Befund.
+                Mod.log.Info("PLT-Flaechenwache: der Parkplatz wurde inzwischen "
+                    + "abgerissen - nichts zu vergleichen.");
                 return;
             }
 
@@ -187,7 +188,8 @@ namespace ParkingLotTool.Tools
             var gefunden = new System.Collections.Generic.List<string>();
             var abfrage = GetEntityQuery(
                 ComponentType.ReadOnly<Game.Areas.Area>(),
-                ComponentType.ReadOnly<PrefabRef>());
+                ComponentType.ReadOnly<PrefabRef>(),
+                ComponentType.Exclude<ParkingLotMusterflaeche>());
             using var alle = abfrage.ToEntityArray(
                 Unity.Collections.Allocator.Temp);
             for (var i = 0; i < alle.Length; i++)

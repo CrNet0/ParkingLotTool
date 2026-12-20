@@ -4,6 +4,7 @@ import styles from "./panel.module.scss";
 import { Listengebuehr } from "./liste-gebuehr";
 import { anteilBelegt, waehlePlaetze, Listenfilter, Listensortierung } from "./liste-logik";
 import { MitTooltip, TooltipKnopf } from "./controls";
+import { Aufklapper, useTextFaktor } from "./rahmen";
 import { Satzteil, Texte, useTexte } from "./texte";
 import {
   icon, parkplatzBearbeiten, parkplatzInfos$,
@@ -11,6 +12,7 @@ import {
   parkplatzUmbenennen, parkplatzWaehlen,
   parkplatzReparieren, parkplaetzeReparieren, setWaisenAuto, waisenAuto$,
   parkplatzSynchronisieren, parkplaetzeSynchronisieren, setSyncAuto, syncAuto$, syncOffen$,
+  panelStil$,
 } from "./bindings";
 
 /**
@@ -56,6 +58,8 @@ const BAUZETTEL_FELD = WAISE_FELD + 1;
 const SYNC_FELD = BAUZETTEL_FELD + 1;
 /** Namen der Flaechen und Pflanzen aus nicht geladenen Mods, leer wenn alles da ist. */
 const FEHLT_FELD = SYNC_FELD + 1;
+/** Wegebefund: 0 = in Ordnung, 1 = ausserhalb des Umrisses, 2 = zu viele an einem Knoten (Issue #10), 3 = kein Wegenetz. */
+const WEGE_FELD = FEHLT_FELD + 1;
 
 /** Ab so vielen Proben traut sich eine Kachel eine Aussage zu. */
 const PROBEN_FUER_AUSSAGE = 5;
@@ -93,6 +97,7 @@ type Parkplatz = {
   bauzettel: boolean;
   sync: boolean;
   fehlt: string;
+  wege: number;
 };
 
 const zahl = (s: string | undefined) => {
@@ -324,7 +329,7 @@ const Kachel = ({ platz, bloecke, slot, runde }: {
                   className={`${styles.listeSymbol} ${styles.listeBearbeiten}`}
                   onClick={() => parkplatzReparieren(platz.id)}
                 >
-                  {t.bauplanWiederherstellen}
+                  <span className={styles.textEinzeilig}>{t.bauplanWiederherstellen}</span>
                 </button>
               </MitTooltip>
             : <MitTooltip text={platz.bauzettel ? t.tooltipBearbeitenListe : t.ohneBauzettel}>
@@ -333,7 +338,7 @@ const Kachel = ({ platz, bloecke, slot, runde }: {
                   disabled={!platz.bauzettel}
                   onClick={() => parkplatzBearbeiten(platz.id)}
                 >
-                  {t.listeBearbeiten}
+                  <span className={styles.textEinzeilig}>{t.listeBearbeiten}</span>
                 </button>
               </MitTooltip>}
         </div>
@@ -412,6 +417,23 @@ const Kachel = ({ platz, bloecke, slot, runde }: {
             </div>
           </>
         )}
+        {/* FALSCH VERLEGTE WEGE (Issue #10): Reparieren baut neu. Bei fehlenden
+            Assets steht deren Knopf schon da, und derselbe Neubau heilt beides. */}
+        {platz.wege > 0 && platz.fehlt === "" && platz.waise !== 1 && platz.waise !== 2 && (
+          <>
+            <div className={`${styles.listeHinweis} ${styles.listeHinweisMangel}`}>
+              <img src={icon("ExclamationMark")} />
+              <div>{platz.wege === 3 ? t.wegeFehlen : platz.wege === 2 ? t.wegeKnoten : t.wegeAusserhalb}</div>
+            </div>
+            <div className={styles.listeSyncZeile}>
+              <TooltipKnopf text={t.tooltipWegeReparieren}
+                className={`${styles.listeTextknopf} ${styles.listeHinweisKnopf}`}
+                onClick={() => parkplatzReparieren(platz.id)}>
+                {t.waiseReparieren}
+              </TooltipKnopf>
+            </div>
+          </>
+        )}
         {platz.sync && platz.fehlt === "" && platz.waise !== 1 && platz.waise !== 2 && (
           <div className={styles.listeSyncZeile}>
             <TooltipKnopf text={t.tooltipSync}
@@ -472,10 +494,17 @@ export const ListeTab = () => {
   const auto = useValue(waisenAuto$);
   const syncAuto = useValue(syncAuto$);
   const syncOffen = useValue(syncOffen$);
+  /*
+   * HOCHKANT MIT GROSSEM TEXT LAEUFT DIE GANZE LISTE (28.10.2026).
+   * Sonst steht der Kopf (Knoepfe, Suche, Filter) fest und nimmt bei 150 %
+   * fast die ganze Hoehe - von den Kacheln blieb ein Streifen (Pruefstand
+   * Tests/UiLayout, Nutzer: "so gut wie nicht nutzbar"). Die Knoepfe sind
+   * dann beim Blaettern weg, aber mit einem Schub nach oben wieder da;
+   * waagerecht und bei 100 % bleibt der Kopf stehen wie bisher.
+   */
+  const ganzLaufen = useValue(panelStil$) === "hochkant" && useTextFaktor() > 1.001;
   const [slot, setSlot] = useState(0);
   const [pause, setPause] = useState(false);
-  const [hover, setHover] = useState(false);
-  const [fokus, setFokus] = useState(false);
   const [suche, setSuche] = useState("");
   const [filter, setFilter] = useState<Listenfilter>("alle");
   const [sortierung, setSortierung] = useState<Listensortierung>("name");
@@ -484,6 +513,22 @@ export const ListeTab = () => {
   const zielslot = useRef<"anfang" | "ende">("anfang");
   const wechsel = useRef(false);
   const gitter = useRef<HTMLDivElement>(null);
+  const rahmen = useRef<HTMLDivElement>(null);
+  /* Das Sortiermenue liegt im Aufklapper ausserhalb der Liste (2026-10-15).
+     `onBlur` am Knopf schloss es, bevor ein Klick im Menue ankam - jetzt
+     schliesst ein Mausdruck ausserhalb von Knopf UND Menue. */
+  const sortAnker = useRef<HTMLDivElement>(null);
+  const sortMenue = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!sortOffen) return;
+    const klick = (e: MouseEvent) => {
+      const ziel = e.target as Node;
+      if (!sortAnker.current?.contains(ziel) && !sortMenue.current?.contains(ziel))
+        setSortOffen(false);
+    };
+    window.addEventListener("mousedown", klick);
+    return () => window.removeEventListener("mousedown", klick);
+  }, [sortOffen]);
 
   const plaetze = useMemo<Parkplatz[]>(() => zeilen(rohListe).map(f => ({
     id: f[0] ?? "", name: f[1] ?? "", kapazitaet: zahl(f[2]),
@@ -494,6 +539,7 @@ export const ListeTab = () => {
     waise: zahl(f[WAISE_FELD]), bauzettel: zahl(f[BAUZETTEL_FELD]) === 1,
     sync: zahl(f[SYNC_FELD]) === 1,
     fehlt: f[FEHLT_FELD] ?? "",
+    wege: zahl(f[WEGE_FELD]),
   })), [rohListe]);
   const bloecke = useMemo(() => {
     const result = new Map<string, Block[]>();
@@ -516,7 +562,16 @@ export const ListeTab = () => {
     if (slot + 1 < slots) { setSlot(slot + 1); return; }
     wechsel.current = true; zielslot.current = "anfang"; parkplatzRundeVor();
   };
-  const pausiert = pause || hover || fokus;
+  /*
+   * DER WECHSEL LAEUFT, SOLANGE DER REITER OFFEN IST (Nutzer 29.10.2026).
+   *
+   * Bis hierher hielt er an, sobald die Maus ueber der Liste stand oder ein
+   * Eingabefeld den Fokus hatte - also fast immer, wenn jemand hinsah. Der
+   * Nutzer: "Es macht keinen Sinn, dass die Maus drueber sein muss ... Solange
+   * das Panel offen ist, soll da was angezeigt werden, dass die Leute auch
+   * merken, hier gibt es Infos." Anhalten nur noch mit dem Pause-Knopf.
+   */
+  const pausiert = pause;
   useEffect(() => {
     if (pausiert || plaetze.length === 0) return;
     const timer = setTimeout(weiter, INFO_MILLISEKUNDEN);
@@ -528,28 +583,33 @@ export const ListeTab = () => {
   const aktuelleSeite = Math.min(seite, seiten - 1);
   useEffect(() => { setSeite(0); }, [suche, filter, sortierung]);
   useEffect(() => { setSeite(s => Math.min(s, seiten - 1)); }, [seiten]);
-  useEffect(() => { if (gitter.current) gitter.current.scrollTop = 0; }, [aktuelleSeite, suche, filter, sortierung]);
+  useEffect(() => {
+    if (gitter.current) gitter.current.scrollTop = 0;
+    // Laeuft die ganze Liste (`ganzLaufen`), stehen die Seitenknoepfe unten:
+    // nach dem Blaettern den Kachelanfang wieder ins Bild holen.
+    const r = rahmen.current, g = gitter.current;
+    if (r && g) {
+      const darueber = r.getBoundingClientRect().top - g.getBoundingClientRect().top;
+      if (darueber > 0) r.scrollTop -= darueber;
+    }
+  }, [aktuelleSeite, suche, filter, sortierung]);
   // Zustand 3 (verbunden, Bauplan fehlt) zaehlt mit: "Alle reparieren"
   // stellt auch dessen Bauplan wieder her.
   const waisen = plaetze.filter(p => p.waise > 0).length;
   const fehlende = plaetze.filter(p => p.fehlt !== "" && p.waise !== 1 && p.waise !== 2).length;
-  const reparierbar = plaetze.filter(p => p.waise === 1 || p.waise === 3).length + fehlende;
+  const wegeFalsch = plaetze.filter(p => p.wege > 0 && p.fehlt === "" && p.waise !== 1 && p.waise !== 2).length;
+  const reparierbar = plaetze.filter(p => p.waise === 1 || p.waise === 3).length + fehlende + wegeFalsch;
   const summePlaetze = plaetze.reduce((summe, p) => summe + p.kapazitaet, 0);
   const summeFrei = plaetze.reduce((summe, p) => summe + Math.max(0, p.kapazitaet - p.belegt), 0);
   const unterhalt = plaetze.reduce((summe, p) => summe + p.unterhalt, 0);
   return (
-    <div className={styles.listeRahmen}
-      onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
-      onFocus={e => setFokus(e.target.tagName === "INPUT" || e.target.getAttribute("role") === "slider")}
-      onBlur={e => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) setFokus(false);
-      }}>
+    <div ref={rahmen} className={`${styles.listeRahmen} ${ganzLaufen ? styles.listeRahmenLaeuft : ""}`}>
       <div className={styles.listeKopf}>
         <div className={styles.listeUebersicht}>
           <strong>{t.listeAnzahl(plaetze.length)}</strong>
         </div>
         <div className={styles.listeKopfAktionen}>
-        {(waisen > 0 || fehlende > 0) && <div className={styles.listeFilter}>
+        {(waisen > 0 || fehlende > 0 || wegeFalsch > 0) && <div className={styles.listeFilter}>
           {reparierbar > 0 && <TooltipKnopf text={t.tooltipWaiseReparieren}
             className={`${styles.listeTextknopf} ${styles.listeHinweisKnopf}`}
             onClick={parkplaetzeReparieren}>{t.waisenAlleReparieren(reparierbar)}</TooltipKnopf>}
@@ -577,17 +637,17 @@ export const ListeTab = () => {
             className={`${styles.listeTextknopf} ${filter === f ? styles.listeAktiv : ""}`}
             aria-pressed={filter === f} onClick={() => setFilter(f)}>{t.listeFilter[i]}</TooltipKnopf>)}
         </div>
-        <div className={styles.listeSortierung} onBlur={e => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node)) setSortOffen(false);
-        }}>
+        <div ref={sortAnker} className={styles.listeSortierung}>
           <TooltipKnopf text={t.listeSortieren} className={styles.listeTextknopf}
             aria-expanded={sortOffen} onClick={() => setSortOffen(!sortOffen)}>
             {t.listeSortiertNach(t.listeSortierungen[SORTIERUNG.indexOf(sortierung)])}
           </TooltipKnopf>
-          {sortOffen && <div className={styles.listeSortiermenue}>
+          {sortOffen && <Aufklapper anker={sortAnker} richtung="unten" breiteRem={180}
+            klasse={styles.listeSortiermenue} klasseVorOrt={styles.listeSortiermenueVorOrt}
+            innenRef={(el) => { sortMenue.current = el; }}>
             {SORTIERUNG.map((s, i) => <button key={s} className={styles.listeTextknopf}
               onClick={() => { setSortierung(s); setSortOffen(false); }}>{t.listeSortierungen[i]}</button>)}
-          </div>}
+          </Aufklapper>}
         </div>
         </div>
       </div>
@@ -597,7 +657,7 @@ export const ListeTab = () => {
             .map(platz => <Kachel key={platz.id} platz={platz} bloecke={bloecke.get(platz.id) ?? []} slot={slot} runde={rundenFelder[0]} />)}
         </div>
         {gefiltert.length === 0 && <div className={styles.listeLeer}>
-          {plaetze.length === 0 ? t.listeLeer : t.listeKeineTreffer}
+          <span className={styles.text}>{plaetze.length === 0 ? t.listeLeer : t.listeKeineTreffer}</span>
           {plaetze.length > 0 && <TooltipKnopf text={t.listeFilterZurueck} className={styles.listeTextknopf}
             onClick={() => { setSuche(""); setFilter("alle"); }}>{t.listeFilterZurueck}</TooltipKnopf>}
         </div>}
@@ -606,7 +666,8 @@ export const ListeTab = () => {
         <span className={styles.listeSummen}>{t.listeSummenzeile(summePlaetze, summeFrei, unterhalt, t.waehrung)}</span>
         <TooltipKnopf text={pause ? t.listeFortsetzen : t.listePause} className={styles.listeTextknopf}
           aria-pressed={pause} onClick={() => setPause(!pause)}>{pause ? "▶" : "Ⅱ"}</TooltipKnopf>
-        <span>{pausiert ? t.listePausiert : t.listeTakt}</span>
+        {/* Keine Zeitanzeige ("15 s"), Nutzer 29.10.: nur der Hinweis, wenn es steht. */}
+        {pausiert && <span>{t.listePausiert}</span>}
         <div className={styles.listeLuecke} />
         <span>{t.listeTreffer(gefiltert.length, plaetze.length)}</span>
       </div>

@@ -52,6 +52,7 @@ namespace ParkingLotTool.Tools
         private ValueBinding<bool> _waisenAuto;
         private ParkingLotWaisenSystem _waisen;
         private ParkingLotFehlendeAssetsSystem _fehlend;
+        private ParkingLotWegpruefungSystem _wege;
         private ParkingLotSyncSystem _sync;
         private bool _zeigtVorrunde;
 
@@ -93,6 +94,7 @@ namespace ParkingLotTool.Tools
             _stadtwerte = new CityStatistikQuelle(World);
             _waisen = World.GetOrCreateSystemManaged<ParkingLotWaisenSystem>();
             _fehlend = World.GetOrCreateSystemManaged<ParkingLotFehlendeAssetsSystem>();
+            _wege = World.GetOrCreateSystemManaged<ParkingLotWegpruefungSystem>();
             _sync = World.GetOrCreateSystemManaged<ParkingLotSyncSystem>();
 
             /*
@@ -189,7 +191,8 @@ namespace ParkingLotTool.Tools
             var bestand = _lotQuery.CalculateEntityCount()
                 + (_waisen?.OffeneWaisen.Count ?? 0) * 100000
                 + (_waisen?.OhneBauzettel.Count ?? 0) * 1000
-                + (_fehlend?.Anzahl ?? 0) * 10000000;
+                + (_fehlend?.Anzahl ?? 0) * 10000000
+                + (_wege?.Anzahl ?? 0) * 997;
             if (bestand != _zuletztGezaehlt)
             {
                 _zuletztGezaehlt = bestand;
@@ -298,7 +301,9 @@ namespace ParkingLotTool.Tools
             if (!VersucheSchluessel(schluessel, out var lot)) return;
             // Fehlende Assets zuerst: eine Waise hat keinen Bauzettel, den sie
             // pruefen koennte - beides zugleich kommt also nicht vor.
+            // Falsch verlegte Wege (Issue #10) heilt derselbe Neubau mit.
             if (_fehlend != null && _fehlend.Betrifft(lot)) _fehlend.Reparieren(lot);
+            else if (_wege != null && _wege.Betrifft(lot)) _wege.Reparieren(lot);
             else _waisen?.Reparieren(lot);
             World.GetOrCreateSystemManaged<ParkingLotUISystem>().SchliesseWerkzeug();
             _frames = AktualisierungFrames;
@@ -308,6 +313,8 @@ namespace ParkingLotTool.Tools
         {
             _waisen?.ReparierenAlle();
             _fehlend?.ReparierenAlle();
+            // Schon eingereihte Plaetze (fehlende Assets) lehnt der Hintergrund als gesperrt ab.
+            _wege?.ReparierenAlle();
             World.GetOrCreateSystemManaged<ParkingLotUISystem>().SchliesseWerkzeug();
             _frames = AktualisierungFrames;
         }
@@ -431,7 +438,7 @@ namespace ParkingLotTool.Tools
                     .Append(werte.Kapazitaet).Append('\t')
                     .Append(BelegtJetztVon(lot)).Append('\t')
                     .Append(GebuehrVon(wirtschaft)).Append('\t')
-                    .Append(MonatlicherUnterhalt(wirtschaft)).Append('\t')
+                    .Append(MonatlicherUnterhalt(lot, wirtschaft)).Append('\t')
                     .Append(werte.Proben).Append('\t')
                     .Append(breite).Append('\t')
                     .Append(tiefe).Append('\t')
@@ -447,7 +454,9 @@ namespace ParkingLotTool.Tools
                     // Feld 21: braucht eine Synchronisation.
                     .Append('\t').Append(_sync != null && _sync.BrauchtSync(lot) ? 1 : 0)
                     // Feld 22: Assets aus nicht geladenen Mods, leer wenn alles da ist.
-                    .Append('\t').Append(Saeubere(_fehlend?.Text(lot) ?? string.Empty));
+                    .Append('\t').Append(Saeubere(_fehlend?.Text(lot) ?? string.Empty))
+                    // Feld 23: Wegebefund, 0 = in Ordnung, 1 = ausserhalb, 2 = Knoten, 3 = kein Wegenetz.
+                    .Append('\t').Append(_wege?.Befund(lot) ?? 0);
             }
             SchreibeWaisen();
             Setze(_liste, _bau.ToString());
@@ -548,13 +557,18 @@ namespace ParkingLotTool.Tools
         /**
          * Was CS2 im Auswahlfenster als monatlichen Unterhalt zeigt.
          *
-         * Das ist die HAELFTE des Prefabwerts - so rechnet CS2, und so steht
-         * es auch in `ParkingLotEconomySystem`. Die Liste muss dieselbe Zahl
-         * zeigen wie das Infofenster, sonst glaubt der Nutzer zu Recht keiner
-         * von beiden.
+         * Dieselbe Zahl wie Infofenster und Stadtkasse: wirksamer Unterhalt
+         * (Wahl "Unterhaltskosten") mal Budget-Prozent des Strassendienstes.
+         * Bis 1.0.7 stand hier fest "Unterhalt / 2" - das passte nur, solange
+         * der Budgetregler auf 50 % stand, und zeigte bei 100 % die Haelfte
+         * der echten Kosten. Die Liste muss dieselbe Zahl zeigen wie das
+         * Infofenster, sonst glaubt der Nutzer zu Recht keiner von beiden.
          */
-        private static int MonatlicherUnterhalt(ParkingLotEconomyData w)
-            => w.Upkeep / 2;
+        private int MonatlicherUnterhalt(Entity lot, ParkingLotEconomyData w)
+            => _wirtschaft != null ? _wirtschaft.MonatsUnterhalt(lot, w.Upkeep) : w.Upkeep;
+
+        private ParkingLotEconomySystem _wirtschaft
+            => World.GetExistingSystemManaged<ParkingLotEconomySystem>();
 
         /**
          * Aussenmass des Parkplatzes in Metern.
@@ -627,7 +641,7 @@ namespace ParkingLotTool.Tools
                                    ParkingLotEconomyData wirtschaft,
                                    out bool geschaetzt)
         {
-            var kosten = MonatlicherUnterhalt(wirtschaft);
+            var kosten = MonatlicherUnterhalt(lot, wirtschaft);
             geschaetzt = false;
             var tage = BeobachteteTage(lot, werte);
             if (tage < MindestTageFuerSchaetzung) return -kosten;

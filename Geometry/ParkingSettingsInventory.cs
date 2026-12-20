@@ -22,6 +22,8 @@ namespace ParkingLotTool.Geometry
             "Randzoning", "Zoningstrasse", "BusStops", "Teilflaechenschnitte",
             "Entrances", "AutomaticEntrances", "KantenVersatz", "Zellen",
             "EineFlaeche", "NoNotch", "Single", "NoHalf",
+            // Kurvenlaeufe (Etappe 6): ohne sie ist ein Kurvenbericht offline nicht nachzurechnen.
+            "Kurvenlaeufe",
         };
 
         public static readonly string[] Vegetation =
@@ -44,7 +46,7 @@ namespace ParkingLotTool.Geometry
         {
             "SetAisleWidth", "SetAngleMode", "SetBayIcons", "SetCrossBays",
             "SetCrossCaps", "SetCrossWidth", "SetEdgeSetback", "SetEngine",
-            "SetGreenMedian", "SetMedianWidth", "SetRandstrassen",
+            "SetCrossRoads", "SetGreenMedian", "SetMedianWidth", "SetRandstrassen",
             "SetRowAngle", "SetSurfaceApronOn", "SetSurfaceDecoration",
             "SetSurfaceDecorationOn", "SetSurfaceRoad", "SetSurfaceRoadOn",
             "SetSurfaceZoning", "SetZoningAussentiefe", "SetZoningWinkel",
@@ -56,6 +58,7 @@ namespace ParkingLotTool.Geometry
             "SetAltEngineOhneWarnung", "SetAsDefault", "SetAutoEntryMode",
             "SetEntranceKind", "SetEntranceMode", "SetBusStopMode", "SetMarkerMode",
             "SetPanelOpen", "SetPanelPosition", "SetPanelStil",
+            "SetSurfacePreview", "SetEchteVorschau",
             "SetSelectedParkingFee", "SetTab", "SetZoningLinienwahl",
             "SetZoningModus", "SetZoningSeitenModus",
         };

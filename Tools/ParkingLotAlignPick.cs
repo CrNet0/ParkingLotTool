@@ -191,6 +191,9 @@ namespace ParkingLotTool.Tools
                         LinieB = z.LinieB,
                         Winkel = z.Winkel,
                     });
+            // Wer Linien setzt (Bauzettel, Rueckgaengig), meint sie auch so.
+            // Rueckgaengig stellt den Schalter danach aus dem Schnappschuss her.
+            _ausrichtungAn = _ausrichtungen.Count != 0;
             _uiSystem?.SetAusrichtwinkel(Ausrichtwinkel);
         }
 
@@ -211,6 +214,7 @@ namespace ParkingLotTool.Tools
                     LinieB = linieB,
                     Winkel = grad.Value,
                 });
+            _ausrichtungAn = grad.HasValue;
             _uiSystem?.SetAusrichtwinkel(Ausrichtwinkel);
         }
 
@@ -219,11 +223,80 @@ namespace ParkingLotTool.Tools
          * ERSTE Zuweisung. So gewollt - "die anderen Teilflaechen orientieren
          * sich an der, ausser sie werden extra nochmal ausgewaehlt".
          */
+        /**
+         * AUSRICHTEN IST EIN MODUS, DER SICH MERKT, WAS ER WAR (Nutzer 2026-10-08).
+         *
+         * "Edge" (oder "Fixed") schaltet ihn aus: Linien und Teilung bleiben
+         * gespeichert, wirken aber nicht - bei Edge keine Teilung, keine
+         * Linie. Ein erneuter Klick auf "Align" holt den alten Stand zurueck.
+         * Gespeichert sind `_ausrichtungen` und `_trennschnitte`; ob sie
+         * gelten, sagt dieser Schalter. Alles, was baut oder anzeigt, liest
+         * die WIRKSAMEN Werte (`Ausrichtwinkel`, `TeilungWirkt`).
+         */
+        private bool _ausrichtungAn;
+
+        internal bool AusrichtungAn => _ausrichtungAn;
+
+        /** Gilt die Teilung gerade? Nur mit eingeschaltetem Ausrichten. */
+        internal bool TeilungWirkt => _ausrichtungAn && _trennschnitte.Count != 0;
+
+        /** Der wirksame Winkel: null, wenn das Ausrichten aus ist. */
         internal double? Ausrichtwinkel
-            => _ausrichtungen.Count == 0 ? (double?)null : _ausrichtungen[0].Winkel;
+            => !_ausrichtungAn || _ausrichtungen.Count == 0
+                ? (double?)null : _ausrichtungen[0].Winkel;
+
+        private void SetzeAusrichtungAn(bool an)
+        {
+            if (_ausrichtungAn == an) return;
+            _ausrichtungAn = an;
+            _uiSystem?.SetAusrichtwinkel(Ausrichtwinkel);
+            AktualisiereTeilflaechen();
+            _geometryRevision++;
+            _layoutDirty = _closed;
+        }
+
+        /**
+         * "Edge" oder "Fixed" gewaehlt: Ausrichten aus, Daten bleiben. Eine
+         * laufende Auswahl endet; im Teilmodus gelten die Schnitte von vorher.
+         */
+        internal bool SchalteAusrichtungAus(string grund)
+        {
+            var war = _ausrichtungAn || AusrichtWahlAktiv;
+            if (TrennmodusAktiv) BrecheTeilenAb(grund);
+            else if (AusrichtWahlAktiv) AbortAusrichtWahl(grund);
+            SetzeAusrichtungAn(false);
+            if (war)
+                AusrichtLog("aus (" + grund + "), "
+                    + _ausrichtungen.Count + " Linie(n) und "
+                    + _trennschnitte.Count + " Schnitt(e) bleiben gemerkt.");
+            return war;
+        }
+
+        /**
+         * Jede Zeile des Ausrichtens auch in den Live-Log (2026-10-13): der
+         * Nutzer bekommt das Ausrichten "manchmal nachtraeglich nicht hin",
+         * und im Live-Log stand bis hier nur die GELUNGENE Linienwahl. Was
+         * abgelehnt wurde oder gar nicht ankam, war unsichtbar.
+         */
+        private void AusrichtLog(string text)
+        {
+            Mod.log.Info("PLT-Ausrichten" + ": " + text);
+            ParkingLotLiveLog.Zeile("align | " + text);
+        }
+
+        private string ZeigerZustand()
+            => "schritt " + Ausrichtwahl + ", flaeche " + AusrichtFlaeche
+                + ", hover " + (_hasHover ? "ja" : "nein")
+                + ", kante " + _hoverEdge + "/" + _points.Count
+                + ", teilflaechen " + _teilflaechen.Count
+                + ", an " + (_ausrichtungAn ? "ja" : "nein");
 
         internal void BeginAusrichtWahl()
         {
+            AusrichtLog("Knopf Align, geschlossen " + (_closed ? "ja" : "nein")
+                + ", " + _points.Count + " Punkte, " + _ausrichtungen.Count
+                + " Linie(n), " + _trennschnitte.Count + " Schnitt(e), Wahl lief "
+                + (AusrichtWahlAktiv ? Ausrichtwahl.ToString() : "nein") + ".");
             /*
              * ENTWEDER ODER, und zwar in BEIDE Richtungen.
              *
@@ -238,34 +311,27 @@ namespace ParkingLotTool.Tools
             if (!_closed || _points.Count < 3)
             {
                 _uiSystem?.SetStatus(T("alignPick.closeTheOutlineFirstThenPick"));
+                AusrichtLog("abgelehnt: Umriss nicht geschlossen.");
                 return;
             }
             /*
-             * ZUERST DER TRENNMODUS, wenn die Form ihn zulaesst.
+             * KEIN TRENNMODUS MEHR VORWEG (Nutzer 2026-10-08).
              *
-             * Ansage des Nutzers vom 2026-09-01: der Ausrichtknopf wird zum
-             * "Trennung fertig", man KANN Schnitte ziehen, muss aber nicht.
-             * Erst danach beginnt das eigentliche Ausrichten.
-             *
-             * Zulassen heisst: es muss ueberhaupt ein Schnitt moeglich sein.
-             * Die beiden Punkte duerfen nicht benachbart sein, also braucht
-             * es mindestens vier. Der Nutzer nannte "mehr als 5", sagte aber
-             * im selben Atemzug, ein Viereck ginge auch und sein Beispiel
-             * hatte fuenf - deshalb die Grenze dort, wo ein Schnitt
-             * geometrisch moeglich wird, statt an einer gesetzten Zahl.
+             * Bis hier startete der Ausrichtknopf zuerst den Trennmodus, und
+             * der Knopf hiess dann "Done splitting" - wer das nicht wusste,
+             * wartete vergeblich auf die Linienwahl. Teilen ist jetzt ein
+             * eigener Knopf ("Split area", `BeginTeilen`), vorher oder
+             * nachher. Hier geht es direkt los: ohne Teilung zur Linie, mit
+             * Teilung erst zur Flaeche.
              */
             _trennAnfang = -1;
+            // Der gemerkte Stand - Linien und Teilung - gilt ab jetzt wieder.
+            // Wer gleich wieder abbricht, ohne eine Linie zu waehlen, bekommt
+            // den Stand von vorher zurueck (AbortAusrichtWahl).
+            _ausrichtungAnVorWahl = _ausrichtungAn;
+            _linieInDieserWahl = false;
+            SetzeAusrichtungAn(true);
             AktualisiereTeilflaechen();
-            if (TrennungMoeglich)
-            {
-                Ausrichtwahl = Ausrichtschritt.Trennen;
-                AusrichtFlaeche = -1;
-                _uiSystem?.SetStatus(T("alignPick.splitModeConnectTwoOutlinePoints"));
-                Mod.log.Info("PLT-Trennmodus: gestartet, " + _points.Count
-                    + " Punkte, " + _trennschnitte.Count
-                    + " vorhandene Schnitt(e).");
-                return;
-            }
             // Bei einer einzigen Teilflaeche gibt es nichts auszuwaehlen -
             // Rechteck, Dreieck, Raute. Dann geht es direkt zur Linie.
             AusrichtFlaeche = _teilflaechen.Count > 1 ? -1 : 0;
@@ -274,11 +340,16 @@ namespace ParkingLotTool.Tools
             _uiSystem?.SetStatus(_teilflaechen.Count > 1
                 ? T("alignPick.whichSubAreaRightClickTo")
                 : T("alignPick.clickALineRightClickTo"));
-            Mod.log.Info("PLT-Ausrichten: Auswahl gestartet, "
+            AusrichtLog("Auswahl gestartet, "
                 + _teilflaechen.Count + " Teilflaeche(n); "
                 + (_teilflaechen.Count > 1
                     ? "erst Flaeche waehlen." : "direkt zur Linie."));
         }
+
+        /** Stand des Schalters beim Betreten der Wahl - fuer den Abbruch. */
+        private bool _ausrichtungAnVorWahl;
+        /** Wurde in dieser Wahl schon eine Linie genommen? Die gilt sofort. */
+        private bool _linieInDieserWahl;
 
         internal void AbortAusrichtWahl(string grund)
         {
@@ -286,6 +357,7 @@ namespace ParkingLotTool.Tools
             Ausrichtwahl = Ausrichtschritt.Aus;
             AusrichtFlaeche = -1;
             _trennAnfang = -1;
+            if (!_linieInDieserWahl) SetzeAusrichtungAn(_ausrichtungAnVorWahl && _ausrichtungen.Count != 0);
             /*
              * Abbrechen laesst den vorigen Zustand voellig unberuehrt - auch
              * eine frueher gewaehlte Linie bleibt. Der Nutzer: "Align wird
@@ -293,7 +365,7 @@ namespace ParkingLotTool.Tools
              * bleibt der vorherige Modi aktiv."
              */
             _uiSystem?.SetStatus(T("alignPick.selectionCancelled"));
-            Mod.log.Info("PLT-Ausrichten: Auswahl abgebrochen (" + grund + ").");
+            AusrichtLog("Auswahl abgebrochen (" + grund + ").");
         }
 
         /**
@@ -313,10 +385,11 @@ namespace ParkingLotTool.Tools
             var zuweisungen = _ausrichtungen.Count;
             Ausrichtwahl = Ausrichtschritt.Aus;
             AusrichtFlaeche = -1;
+            if (zuweisungen == 0) SetzeAusrichtungAn(false);
             _uiSystem?.SetStatus(zuweisungen == 0
                 ? T("alignPick.finishedNoLineWasPicked")
                 : T("alignPick.alignmentApplied", ("zuweisungen", zuweisungen)));
-            Mod.log.Info("PLT-Ausrichten: vom Nutzer bestaetigt, "
+            AusrichtLog("vom Nutzer bestaetigt, "
                 + zuweisungen + " Zuweisung(en) stehen.");
         }
 
@@ -325,27 +398,34 @@ namespace ParkingLotTool.Tools
         {
             Ausrichtwahl = Ausrichtschritt.Aus;
             AusrichtFlaeche = -1;
-            // Die Handschnitte gehoeren zur Ausrichtung: wer sie zuruecksetzt,
-            // will wieder die Vorgabe - und die ist die automatische Zerlegung.
-            var hatteSchnitte = _trennschnitte.Count;
-            VergissTrennschnitte();
-            if (Ausrichtwinkel == null && hatteSchnitte == 0)
+            /*
+             * NUR DIE LINIEN, NICHT DIE TEILUNG (2026-10-08).
+             *
+             * Bis hier nahm das Zuruecksetzen die Schnitte mit - und stuerzte
+             * ab, wenn Schnitte da waren, aber keine Linie (`Ausrichtwinkel`
+             * war null, `.Value` warf). Die Teilung hat jetzt ihren eigenen
+             * Knopf "Remove split" (`EntferneTeilung`).
+             */
+            if (_ausrichtungen.Count == 0)
             {
+                SetzeAusrichtungAn(false);
                 _uiSystem?.SetStatus(T("alignPick.noLineWasPicked"));
                 _uiSystem?.SetAusrichtwinkel(null);
                 return;
             }
-            var vorher = Ausrichtwinkel.Value;
+            var vorher = _ausrichtungen[0].Winkel;
             // Auch das Verwerfen ist ein Schritt - sonst waere es der
             // einzige Bedienvorgang ohne Rueckgaengig.
             var before = CaptureUndoState();
             _ausrichtungen.Clear();
+            _ausrichtungAn = false;
             _uiSystem?.SetAusrichtwinkel(null);
+            AktualisiereTeilflaechen();
             _geometryRevision++;
             _layoutDirty = _closed;
             CommitUndoState(before, () => T("alignPick.alignmentReset"));
             _uiSystem?.SetStatus(T("alignPick.alignmentResetLongestEdgeAgain"));
-            Mod.log.Info("PLT-Ausrichten: zurueckgesetzt, vorher "
+            AusrichtLog("zurueckgesetzt, vorher "
                 + vorher.ToString("F2",
                     System.Globalization.CultureInfo.InvariantCulture)
                 + " Grad. Wer wieder ausrichten will, waehlt neu.");
@@ -439,7 +519,7 @@ namespace ParkingLotTool.Tools
                     AusrichtFlaeche = -1;
                     Ausrichtwahl = Ausrichtschritt.Flaeche;
                     _uiSystem?.SetStatus(T("alignPick.subAreaDeselectedWhichSubArea"));
-                    Mod.log.Info("PLT-Ausrichten: Flaechenwahl per Rechtsklick "
+                    AusrichtLog("Flaechenwahl per Rechtsklick "
                         + "zurueckgenommen.");
                     return true;
                 }
@@ -459,6 +539,7 @@ namespace ParkingLotTool.Tools
             var maus = UnityEngine.InputSystem.Mouse.current;
             if (maus == null || !maus.leftButton.wasPressedThisFrame)
                 return true;
+            ParkingLotLiveLog.Zeile("align | Klick, " + ZeigerZustand());
 
             /*
              * ERSTE RUNDE: DIE TEILFLAECHE.
@@ -469,12 +550,15 @@ namespace ParkingLotTool.Tools
              */
             if (Ausrichtwahl == Ausrichtschritt.Flaeche)
             {
-                if (!_hasHover) return true;
+                if (!_hasHover) { AusrichtLog("abgelehnt: Zeiger nicht auf dem Boden."); return true; }
                 var treffer = TeilflaecheUnter(
                     new float2(_hoverPosition.x, _hoverPosition.z));
                 if (treffer < 0)
                 {
                     _uiSystem?.SetStatus(T("alignPick.noSubAreaUnderTheCursor"));
+                    AusrichtLog("abgelehnt: keine Teilflaeche unter dem Zeiger ("
+                        + ParkingLotLiveLog.Zahl(_hoverPosition.x) + "; "
+                        + ParkingLotLiveLog.Zahl(_hoverPosition.z) + ").");
                     return true;
                 }
                 AusrichtFlaeche = treffer;
@@ -482,7 +566,7 @@ namespace ParkingLotTool.Tools
                 // Die Statuszeile nennt beide Wege - sonst sucht man den
                 // Rueckweg und findet nur Esc.
                 _uiSystem?.SetStatus(T("alignPick.subAreaSelectedNowClickA", ("treffer", (treffer + 1))));
-                Mod.log.Info("PLT-Ausrichten: Teilflaeche " + treffer
+                AusrichtLog("Teilflaeche " + treffer
                     + " gewaehlt, warte auf Linie.");
                 return true;
             }
@@ -490,6 +574,7 @@ namespace ParkingLotTool.Tools
             if (_hoverEdge < 0 || _hoverEdge >= _points.Count)
             {
                 _uiSystem?.SetStatus(T("alignPick.noLineUnderTheCursor"));
+                AusrichtLog("abgelehnt: keine Linie unter dem Zeiger, " + ZeigerZustand() + ".");
                 return true;
             }
 
@@ -499,6 +584,7 @@ namespace ParkingLotTool.Tools
             if (math.lengthsq(richtung) < 1e-6f)
             {
                 _uiSystem?.SetStatus(T("alignPick.thatLineHasNoLength"));
+                AusrichtLog("abgelehnt: Linie " + _hoverEdge + " ohne Laenge.");
                 return true;
             }
 
@@ -541,8 +627,9 @@ namespace ParkingLotTool.Tools
                 LinieB = b,
                 Winkel = grad,
             };
-            var vorhanden = _ausrichtungen.FindIndex(z =>
-                GleicherAnker(z.Anker, anker));
+            // Dieselbe Regel wie der Kern: ersetzt wird die Zuweisung, die
+            // fuer diese Flaeche WIRKT, nicht nur eine mit gleichem Anker.
+            var vorhanden = ZuweisungFuer(gewaehlteFlaeche);
             /*
              * DIESELBE WAHL NOCH EINMAL KOSTET NICHTS MEHR.
              *
@@ -558,6 +645,14 @@ namespace ParkingLotTool.Tools
                 && math.abs(_ausrichtungen[vorhanden].Winkel - grad) < 0.001;
             if (vorhanden >= 0) _ausrichtungen[vorhanden] = neuerEintrag;
             else _ausrichtungen.Add(neuerEintrag);
+            // Weitere Anker in derselben Flaeche wirken nie (der Kern nimmt
+            // den ersten) - sie sind Reste von frueher und fliegen raus.
+            if (vorhanden >= 0)
+                for (var k = _ausrichtungen.Count - 1; k > vorhanden; k--)
+                    if (AnkerIn(gewaehlteFlaeche, _ausrichtungen[k].Anker))
+                        _ausrichtungen.RemoveAt(k);
+            _ausrichtungAn = true;
+            _linieInDieserWahl = true;
             _uiSystem?.SetAusrichtwinkel(Ausrichtwinkel);
             if (!unveraendert)
             {
@@ -596,15 +691,14 @@ namespace ParkingLotTool.Tools
                     ? T("alignPick.sameLineNothingChanged")
                     : T("alignPick.appliedPickADifferentLineOr", ("rechenhinweis", Rechenhinweis())));
             }
-            ParkingLotLiveLog.Zeile("align linie | teil " + gewaehlteFlaeche
-                + " | winkel " + ParkingLotLiveLog.Zahl(grad)
-                + " | zuweisungen " + _ausrichtungen.Count
-                + " | teilflaechen " + _teilflaechen.Count);
-            Mod.log.Info("PLT-Ausrichten: Linie " + _hoverEdge + " gewaehlt, "
+            AusrichtLog("Linie " + _hoverEdge + " gewaehlt, "
                 + grad.ToString("F2",
                     System.Globalization.CultureInfo.InvariantCulture)
                 + " Grad fuer Teilflaeche " + gewaehlteFlaeche + "; "
-                + _ausrichtungen.Count + " Zuweisung(en) gesamt.");
+                + (vorhanden >= 0 ? "ersetzt Zuweisung " + vorhanden : "neu angehaengt")
+                + ", " + _ausrichtungen.Count + " Zuweisung(en) gesamt, "
+                + _teilflaechen.Count + " Teilflaeche(n)"
+                + (unveraendert ? "; gleiche Linie, nichts geaendert." : "."));
             return true;
         }
     }

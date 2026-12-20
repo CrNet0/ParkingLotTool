@@ -92,6 +92,7 @@ namespace ParkingLotTool.Tools
 
         private EntityQuery _lots;
         private EntityQuery _begleiter;
+        private EntityQuery _wirtschaftsparameter;
         private EntityQuery _parkingPrefabSources;
         private PrefabSystem _prefabSystem;
         private Entity _roadsService = Entity.Null;
@@ -139,6 +140,7 @@ namespace ParkingLotTool.Tools
                     ComponentType.ReadOnly<Temp>(),
                 },
             });
+            _wirtschaftsparameter = GetEntityQuery(ComponentType.ReadOnly<EconomyParameterData>());
             _parkingPrefabSources = GetEntityQuery(
                 ComponentType.ReadOnly<ParkingFacilityData>(),
                 ComponentType.ReadOnly<ServiceObjectData>());
@@ -211,7 +213,7 @@ namespace ParkingLotTool.Tools
             {
                 if (!EntityManager.HasComponent<ParkingLotEconomyData>(lot)
                     || !begleiter.TryGetValue(lot, out var b)) return; // noch nicht eingeschwungen
-                var s = EntityManager.GetComponentData<ParkingLotEconomyData>(lot).Upkeep;
+                var s = WirksamerUnterhalt(EntityManager.GetComponentData<ParkingLotEconomyData>(lot).Upkeep);
                 var i = KostenVon(b) + KostenVon(lot);
                 soll += s; ist += i; fertig++;
                 if (i != s) abweichend.Add("Lot " + lot.Index + " " + i + " statt " + s + " [Begleiter " + Befund(b) + "; Flaeche " + Befund(lot) + "]");
@@ -415,7 +417,7 @@ namespace ParkingLotTool.Tools
                 Mod.log.Info("PLT-Wirtschaft: Lot " + lot.Index + " aus "
                     + lanes + " echten Parkspuren gemessen: " + capacity
                     + " Plaetze, Prefab-Unterhalt " + economy.Upkeep
-                    + ", Auswahlfenster monatlich " + (economy.Upkeep / 2)
+                    + ", Auswahlfenster monatlich " + MonatsUnterhalt(lot, economy.Upkeep)
                     + ".");
             }
 
@@ -753,7 +755,7 @@ namespace ParkingLotTool.Tools
             // doppelt zahlen, sobald der Begleiter uebernimmt.
             NullenFalls(lot);
 
-            var usage = (float)economy.Upkeep / UpkeepBasis;
+            var usage = (float)WirksamerUnterhalt(economy.Upkeep) / UpkeepBasis;
             if (!EntityManager.HasComponent<ServiceUsage>(begleiter))
             {
                 ParkingLotSchrittmarke.Aenderung("Wirtschaft: ServiceUsage an Begleiter " + begleiter.Index);
@@ -780,5 +782,66 @@ namespace ParkingLotTool.Tools
 
         internal static int CalculateUpkeep(int capacity)
             => 48 * capacity + 438;
+
+        /**
+         * Was der Parkplatz wirklich kostet: der gespeicherte Wert mal der
+         * Wahl "Unterhaltskosten" in den Optionen. Gespeichert bleibt immer der
+         * volle Wert - so kehrt er beim Zurueckstellen exakt zurueck, und der
+         * Bauzettel bleibt die Wahrheit. Ganzzahlig gerundet, damit Soll/Basis
+         * in float exakt bleibt (siehe `UpkeepBasis`).
+         */
+        internal static int WirksamerUnterhalt(int upkeep)
+            => (int)System.Math.Round(upkeep * (double)Mod.UnterhaltFaktor);
+
+        /**
+         * Der Monatsbetrag, wie ihn Auswahlfenster und Stadtkasse zeigen:
+         * wirksamer Unterhalt mal Budget-Prozent des Strassendienstes
+         * (`CityServiceBudgetSystem`, Standard 100 %). Die Liste rechnete
+         * bis 1.0.7 fest "Unterhalt / 2" - das stimmte nur bei 50 % Budget.
+         */
+        internal int MonatsUnterhalt(Entity lot, int upkeep)
+            => MitBudget(WirksamerUnterhalt(upkeep) + Loehne(lot));
+
+        /** Ein Geldbetrag mal Budget-Prozent des Strassendienstes, wie `CityServiceBudgetSystem`. */
+        internal int MitBudget(int betrag)
+        {
+            var budget = 100;
+            if (_roadsService != Entity.Null)
+            {
+                var budgets = World.GetExistingSystemManaged<Game.Simulation.CityServiceBudgetSystem>();
+                if (budgets != null) budget = budgets.GetServiceBudget(_roadsService);
+            }
+            return (int)System.Math.Round(betrag * budget / 100.0);
+        }
+
+        /**
+         * LOEHNE DER ANGESTELLTEN (Issue #23, 29.10.2026).
+         *
+         * Die Stadt zahlt fuer ein staedtisches Gebaeude Instandhaltung PLUS
+         * die Loehne seiner Angestellten (`CityServiceBudgetSystem` Zeile
+         * 400-410 mit `CityServiceUpkeepSystem.GetUpkeepOfEmployeeWage`).
+         * Unsere Angestellten sitzen am unsichtbaren Begleiter; Vanilla zeigt
+         * Loehne nur bei Gebaeuden mit `WorkplaceData` und fand sie nie. Bis
+         * hierher zeigten Fenster und Liste deshalb nur die Instandhaltung,
+         * also weniger, als die Stadt zahlte. Dieselbe Rechnung wie CS2: je
+         * Angestelltem `GetWage(Stufe, staedtische Stelle)`. Die einzige
+         * Stelle, an der PLT Loehne rechnet.
+         */
+        internal int Loehne(Entity lot)
+        {
+            if (!Mod.WirtschaftAn || lot == Entity.Null || _wirtschaftsparameter.IsEmptyIgnoreFilter) return 0;
+            var parameter = _wirtschaftsparameter.GetSingleton<EconomyParameterData>();
+            using var alle = _begleiter.ToEntityArray(Allocator.Temp);
+            foreach (var b in alle)
+            {
+                if (EntityManager.GetComponentData<ParkingLotPartRelation>(b).Lot != lot) continue;
+                if (!EntityManager.HasBuffer<Game.Companies.Employee>(b)) return 0;
+                var puffer = EntityManager.GetBuffer<Game.Companies.Employee>(b, true);
+                var summe = 0;
+                for (var i = 0; i < puffer.Length; i++) summe += parameter.GetWage(puffer[i].m_Level, cityServiceJob: true);
+                return summe;
+            }
+            return 0;
+        }
     }
 }

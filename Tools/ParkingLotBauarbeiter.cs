@@ -81,6 +81,8 @@ namespace ParkingLotTool.Tools
             settings.TeilflaechenAusrichtungen = (k.Ausrichtungen ?? Array.Empty<Ausrichtzuweisung>())
                 .Select(a => new TeilflaechenAusrichtung { Anker = a.Anker, Winkel = a.Winkel }).ToArray();
             settings.Ausrichtwinkel = double.IsNaN(k.Zettel.Ausrichtwinkel) ? (double?)null : k.Zettel.Ausrichtwinkel;
+            // Aus den gespeicherten Kurvenzetteln, genau wie beim Setzen - Edit und Sync rechnen dieselben Laeufe.
+            settings.Kurvenlaeufe = Kurvenzettel.Laeufe(k.Punkte.Select(p => p.xz).ToArray(), k.Kurven);
             return settings;
         }
 
@@ -92,6 +94,8 @@ namespace ParkingLotTool.Tools
             // Reparatur fehlender Assets: dieselben Bauwerte, nur andere Flaechen/Arten.
             var ersatz = ParkingLotFehlendeAssetsSystem.ErsatzFuer(lot);
             if (ersatz != null) _baukontext = _baukontext.MitFlaechen(ersatz.Strasse, ersatz.Deko, ersatz.Zoning);
+            if (string.IsNullOrEmpty(_baukontext.Zoningstrasse))
+                _baukontext = _baukontext.MitZoningstrasse(ZoningstrasseAusBestand(lot));
             _definitionsmodus = ParkingLotDefinitionsmodus.Permanent;
             _definitionsauftrag = auftrag;
             _editLot = lot; _lotOwner = _lotCarrier = Entity.Null;
@@ -113,12 +117,14 @@ namespace ParkingLotTool.Tools
             _baupflanzen = World.GetOrCreateSystemManaged<ParkingLotUISystem>().VegetationAssets;
             _editParkingFeeKnown = EntityManager.HasComponent<ParkingLotEconomyData>(lot);
             _editParkingFee = _editParkingFeeKnown ? EntityManager.GetComponentData<ParkingLotEconomyData>(lot).ParkingFee : 0;
+            _editOhnePersonal = ParkingLotPersonal.Ohne(EntityManager, lot);
             _editBuildingEconomyEnabled = HasEnabledCompanion(lot);
             _replacementEconomyTransferred = false;
             _closed = true;
             LadeZoningBedienwerte(_baukontext.Zettel);
             var k = _baukontext;
             var settings = LayoutEinstellungen(k);
+            settings.Brueckengrundrisse = Brueckengrundrisse(k.Punkte.Select(p => p.xz).ToArray());
             _areaPreviewSettings = settings;
             _alteZoningkurse = null; _erhalteneNetzteile.Clear(); _zoningErhalten = false;
             _erhalteneKursketten.Clear(); _hintergrundGassenkurse.Clear();
@@ -129,10 +135,21 @@ namespace ParkingLotTool.Tools
                 var uhr = Stopwatch.StartNew();
                 _hintergrundRechenthread = System.Threading.Thread.CurrentThread.ManagedThreadId;
                 var layout = ParkingGeometry.Build(polygon,settings);
+                // Gelb wird auch hier nicht freigeraeumt (ParkingLotZoningBand).
+                var mitWirkung = BandwirkungFuerLauf(settings.Zoningflaechen, layout,
+                    settings.Ai, settings.Cw, polygon);
+                if (mitWirkung != null)
+                {
+                    settings.Zoningflaechen = mitWirkung;
+                    layout = ParkingGeometry.Build(polygon, settings);
+                }
                 _hintergrundRechenMs = uhr.Elapsed.TotalMilliseconds;
                 return layout;
             });
         }
+
+        /** Was HintergrundPrefabs zuletzt vermisst hat - fuer die Fehlermeldung. */
+        internal string HintergrundPrefabGrund { get; private set; } = "";
 
         internal bool HintergrundPrefabs(ParkingLayout layout)
         {
@@ -146,13 +163,23 @@ namespace ParkingLotTool.Tools
                 if (!_vorbereitungportion.Fertig) return false;
             }
             SyncAreaPreview(prefabsOnly: true);
-            bool netze = ResolvePathPrefabs();
+            bool wege = ResolvePathPrefabs(), zoning = true, gassen = true;
             foreach (var stueck in layout.NetLine)
             {
-                if (stueck.Kind == "zoning") netze &= TryResolveZoningRoad(_areaPreviewSettings.Zoningstrasse, out _);
-                if (Zufahrtsarten.IstGasse(stueck.Art)) netze &= TryResolveZufahrtsgasse(stueck.Art, out _);
+                if (stueck.Kind == "zoning") zoning &= TryResolveZoningRoad(_areaPreviewSettings.Zoningstrasse, out _);
+                if (Zufahrtsarten.IstGasse(stueck.Art)) gassen &= TryResolveZufahrtsgasse(stueck.Art, out _);
             }
-            return _areaPreviewPrefabsReady && netze && TryResolveLotOwnerPrefab(out _);
+            bool lot = TryResolveLotOwnerPrefab(out _);
+            // Zaehler vor Theorie (28.10.): "Bauprefabs nicht bereit" an
+            // "Parking Lot (323 spaces)", zweimal, ohne zu sagen welches.
+            var fehlt = new List<string>();
+            if (!_areaPreviewPrefabsReady) fehlt.Add("Flaechen (" + _areaTransferNote + ")");
+            if (!wege) fehlt.Add("Wege");
+            if (!zoning) fehlt.Add("Zoningstrasse '" + _areaPreviewSettings.Zoningstrasse + "'");
+            if (!gassen) fehlt.Add("Gassenklon");
+            if (!lot) fehlt.Add("Lot-Prefab");
+            HintergrundPrefabGrund = string.Join(", ", fehlt);
+            return fehlt.Count == 0;
         }
 
         private HintergrundPortion _abrissportion;
@@ -171,11 +198,14 @@ namespace ParkingLotTool.Tools
         {
             _areaTransferRecords.Clear();
             var height = _editHeightSnapshot.isCreated ? _editHeightSnapshot : _terrainSystem.GetHeightData(true);
+            if (!TryResolveLotOwnerPrefab(out var prefab)) return 0;
+            var prefabName = ParkingLotPrefabname.Von(EntityManager, prefab);
+            if (prefabName.IsEmpty) throw new InvalidOperationException("Stufe A ohne speicherbare PrefabID; keine Definition ausgegeben.");
             int n = CreateLotOwnerDefinition(ref height);
             if (n == 1)
             {
                 var r = _areaTransferRecords[0];
-                EntityManager.AddComponentData(_editLot,new ParkingLotStufeAPrefab { Prefab = r.Prefab });
+                EntityManager.AddComponentData(_editLot,new ParkingLotStufeAPrefabID { PrefabName = prefabName, Prefab = r.Prefab });
                 var b = EntityManager.AddBuffer<ParkingLotStufeAKnoten>(_editLot);
                 foreach (var p in r.SentNodes) b.Add(new ParkingLotStufeAKnoten { Position = p });
             }
@@ -359,6 +389,7 @@ namespace ParkingLotTool.Tools
                 if (!_editEconomySystem.TryInitializeReplacement(_lotOwner,_editParkingFee)) return false;
                 _replacementEconomyTransferred = true;
             }
+            UebertrageOhnePersonal(_lotOwner);
             return !_editBuildingEconomyEnabled || HasEnabledCompanion(_lotOwner);
         }
 
@@ -375,9 +406,13 @@ namespace ParkingLotTool.Tools
                 ZoningAusrichtwinkel = double.IsNaN(r.ZoningAusrichtwinkel) ? (double?)null : r.ZoningAusrichtwinkel,
                 Ausrichtwinkel = _areaPreviewSettings.Ausrichtwinkel, Ausrichtungen = k.Ausrichtungen,
                 Trennschnitte = k.Schnitte, Zoningflaechen = k.Zonen, Seitenplan = k.Seitenplan,
+                Kurven = k.Kurven,
                 Randzoning = k.Randzoning, FlaecheStrasse = k.FlaecheStrasse,
                 FlaecheDekoration = k.FlaecheDekoration, FlaecheZoning = k.FlaecheZoning };
             if (!SchreibeBauzettel(_lotOwner,q)) throw new InvalidOperationException("Neuer Bauzettel fehlt.");
+            _nebenarbeitLot = _lotOwner;
+            _nebenarbeitGeneration = World.GetOrCreateSystemManaged<ParkingLotAuftragsSystem>().Register.Generation;
+            ParkingLotNebenarbeitDaten.Merke(EntityManager, _lotOwner, Mod.Optionen == null || Mod.Optionen.AutomatischVersorgung);
             if (!ParkingLotBaukontextLeser.TryRead(EntityManager,_lotOwner,out var gelesen,out var grund,melden:false))
                 throw new InvalidOperationException("Neuer Bauzettel unvollstaendig: " + grund);
             ParkingLotNetzRueckweg.Melde($"Neuer Bauzettel geschrieben/gelesen: Lot {_lotOwner.Index}, {gelesen.Punkte.Length} Punkte, {gelesen.Zugaenge.Length} Zugaenge, {gelesen.Bushalte.Count} Bushalte.");

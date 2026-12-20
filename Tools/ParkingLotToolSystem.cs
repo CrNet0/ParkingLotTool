@@ -31,6 +31,8 @@ namespace ParkingLotTool.Tools
         private const float PointHitDistance = 8f;
         private const float PointMoveEpsilon = 0.01f;
 
+        private readonly VorschauVorbereitung _vorschauVorbereitung = new VorschauVorbereitung();
+        private string _kurvenlaufLog;
         private readonly List<float2> _points = new List<float2>();
         private readonly List<float3> _worldPoints = new List<float3>();
 
@@ -177,6 +179,7 @@ namespace ParkingLotTool.Tools
             _nacharbeitWartetGemeldet = false;
             PflegeZoningBlockmessung();
             AuditBuiltBusStops();
+            PflegeNebenarbeitQuittung();
             // Erst wenn die Nacharbeit des letzten Baus durch ist, kommt der
             // naechste Sync-Neubau dran (er wartet selbst auf den Abriss).
 
@@ -399,6 +402,10 @@ namespace ParkingLotTool.Tools
             // Dieselbe Reservierung wie oben: die Bordsteinsonde legt ihre
             // Faelle als NetCourse an und liest sie im naechsten Frame ab.
             if (PflegeBordsteinsonde()) return RenderOverlay(deps);
+            // Ohne Rechnung (z.B. Kurve ohne Vorschau) ist der Einstieg auch vorbei.
+            if (_editOeffnet && !_layoutDirty && _buildTask == null) _editOeffnet = false;
+            _uiSystem?.SetEditOeffnet(EditOeffnetNoch);
+            MeldeZoningPlatzierung();
             if (TryBeginPendingEdit()) return RenderOverlay(deps);
             if (ProcessEditLifecycle()) return RenderOverlay(deps);
             PollCompletedBuild();
@@ -416,7 +423,7 @@ namespace ParkingLotTool.Tools
                 && _buildStage == BuildStage.Idle;
             _hasHover = _reiter != Werkzeugreiter.Liste
                 && (worldInputAllowed || _dragPoint >= 0 || _dragEdge >= 0
-                          || _dragEntrance >= 0)
+                          || _dragEntrance >= 0 || _musterGriff.Zieht)
                 && TryGetGroundPoint(out _hoverPosition);
             /**
              * DIE LETZTE GUELTIGE WELTPOSITION MERKEN.
@@ -443,6 +450,9 @@ namespace ParkingLotTool.Tools
                 && secondaryApplyAction.WasPressedThisFrame();
             var escapePressed = cancelAction != null
                 && cancelAction.WasPressedThisFrame() && !secondaryPressed;
+
+            if (HandleMustergriff(worldInputAllowed,secondaryPressed,escapePressed))
+                return RenderOverlay(deps);
 
             /*
              * DIE LINIENAUSWAHL KOMMT VOR ALLEM ANDEREN.
@@ -689,6 +699,8 @@ namespace ParkingLotTool.Tools
             if (ProcessBuild()) return RenderOverlay(deps);
 
             WatchStuckPreview();
+            // Vor dem Bau: die Teilung folgt der Form (siehe PflegeTeilung).
+            PflegeTeilung();
             StartBuildIfNeeded();
             PollLotOwnerPrefab();
             _uiSystem?.PflegeSprache();
@@ -812,10 +824,16 @@ namespace ParkingLotTool.Tools
                 }
                 if (!DarfArbeiten(Weltarbeit.Umriss)) return;
                 _pointDragUndo = CaptureUndoState();
-                _dragPoint = _hoverPoint;
+                // Zufahrten VOR dem Loesen einer Kurve merken: danach stimmen
+                // ihre Kantennummern nicht mehr, ihre Weltlage schon.
+                CaptureEntrancesForPointDrag();
+                // Ein Kurvenende wird gezogen: die Kurve loest sich (gerade
+                // Kanten beim Ziehen), beim Loslassen wird neu gesucht.
+                var gegriffen = _points[_hoverPoint];
+                LoeseKurvenAn(gegriffen);
+                _dragPoint = _points.IndexOf(gegriffen);
                 _dragStartPoint = _points[_dragPoint];
                 _dragStartWorld = _worldPoints[_dragPoint];
-                CaptureEntrancesForPointDrag();
                 // Auch die Bezugsachse muss zurueckgenommen werden koennen,
                 // sonst rechnen die Nachbarpunkte nach einem verworfenen
                 // Ziehen mit einer Achse, die es nicht mehr gibt.
@@ -828,6 +846,7 @@ namespace ParkingLotTool.Tools
             if (CanCloseAtCursor())
             {
                 var before = CaptureUndoState();
+                UebernimmKurve(_points.Count - 1, 0);
                 _closed = true;
                 _polygonTouched = false;
                 _layoutDirty = true;
@@ -837,7 +856,15 @@ namespace ParkingLotTool.Tools
                 // bleibt erst einmal bearbeitbar.
                 if (Mod.Optionen == null || Mod.Optionen.AutomatischZufahrtModus)
                     BeginEntrancePlacement(showMissingPrompt: false);
-                else _uiSystem?.SetStatus(T("toolSystem.outlineClosedDragCornersAndEdges"));
+                else
+                {
+                    _uiSystem?.SetStatus(T("toolSystem.outlineClosedDragCornersAndEdges"));
+                    // Auch ohne Zufahrtmodus muss das Panel "geschlossen" erfahren
+                    // (2026-10-13): sonst blieben die Zufahrtknoepfe gesperrt, bis eine
+                    // gelungene Vorschau den Zustand nachreichte - bei einer zu
+                    // kleinen Flaeche nie.
+                    PublishEntranceState();
+                }
                 CommitUndoState(before, () => T("toolSystem.outlineClosed"));
                 Mod.log.Info($"PLT-Polygon geschlossen: {_points.Count} Punkte.");
                 return;
@@ -854,6 +881,8 @@ namespace ParkingLotTool.Tools
             // naechsten - so entsteht aus "Punkt am Bordstein" ein
             // rechtwinkliger Parkplatz an der Strasse.
             StoreSnapAxis(_points.Count - 1);
+            MerkeKurvenpunkt(point);
+            if (_points.Count >= 2) UebernimmKurve(_points.Count - 2, _points.Count - 1);
             _geometryRevision++;
             CommitUndoState(pointBefore, () => T("toolSystem.pointPlaced"));
         }
@@ -879,6 +908,8 @@ namespace ParkingLotTool.Tools
                 > PointMoveEpsilon * PointMoveEpsilon;
             if (changed)
             {
+                MerkeKurvenpunkt(_points[_dragPoint]);
+                UebernimmKurvenAn(_dragPoint);
                 ReprojectEntrancesAfterPointDrag();
                 _geometryRevision++;
                 _layoutDirty = true;
@@ -890,6 +921,7 @@ namespace ParkingLotTool.Tools
                 _points[_dragPoint] = _dragStartPoint;
                 _worldPoints[_dragPoint] = _dragStartWorld;
                 RestoreSnapAxis(_dragPoint, _dragStartAxis);
+                UebernimmKurvenAn(_dragPoint);
             }
             _entrancePositionsBeforePointDrag = null;
             _pointDragUndo = null;
@@ -927,6 +959,7 @@ namespace ParkingLotTool.Tools
                 _layoutDirty = false;
                 _overlay.ClearLayout();
                 ClearAreaPreviewLayout("polygon reopened");
+                SetzeVorschaufehler(string.Empty, "Polygon geoeffnet");
             }
 
             /**
@@ -941,6 +974,16 @@ namespace ParkingLotTool.Tools
              * rechtsklickt. Schliessen tut ausschliesslich ESC.
              */
             if (_points.Count == 0) return;
+
+            // Hinten steht eine Strassenkurve (Schliesskante): EIN Rechtsklick
+            // nimmt die ganze Kurve, nicht jeden Zwischenpunkt einzeln (19.10.).
+            if (IstKurvenzwischenpunkt(_points.Count - 1)
+                && EntferneKurveMitPunkt(_points[_points.Count - 1]))
+            {
+                _hoverPoint = -1;
+                CommitUndoState(before, () => T("undo.kurveEntfernt"));
+                return;
+            }
 
             DropEntrancesAtRemovedLastPoint(_points.Count);
             _points.RemoveAt(_points.Count - 1);
@@ -1073,8 +1116,8 @@ namespace ParkingLotTool.Tools
                 // Im Trennmodus sind die PUNKTE das Ziel - dort muss man
                 // sehen, welchen man gerade trifft. Ziehen geht trotzdem
                 // nicht: der Klick ist vorher verbraucht.
-                else if (Ausrichtwahl == Ausrichtschritt.Trennen
-                    && _hasHover) _hoverPoint = PunktUnterZeiger();
+                else if (Ausrichtwahl == Ausrichtschritt.Trennen)
+                    _hoverPoint = _hasHover ? PunktUnterZeiger() : -1;
                 // `UpdateEdgeHover` setzt die Fahne nach dem Modifier; hier
                 // darf sie nie stehen, sonst legte Strg+Klick einen Punkt an.
                 _insertReady = false;
@@ -1086,6 +1129,7 @@ namespace ParkingLotTool.Tools
             var bestSquared = PointHitDistance * PointHitDistance;
             for (var i = 0; i < _points.Count; i++)
             {
+                if (IstKurvenzwischenpunkt(i)) continue;
                 var distanceSquared = math.lengthsq(cursor - _points[i]);
                 if (distanceSquared > bestSquared) continue;
                 bestSquared = distanceSquared;
@@ -1124,6 +1168,16 @@ namespace ParkingLotTool.Tools
             if (!_closed || !_layoutDirty || _dragPoint >= 0 || _dragEntrance >= 0
                 || _buildTask != null) return;
 
+            // Zu enge Kurve: Fehler mit Grund, keine Vorschau (Nutzer, 18.10.).
+            if (KurvenformFehler(out var kurvengrund))
+            {
+                _layoutDirty = false;
+                _overlay.ClearLayout();
+                ClearAreaPreviewLayout("Kurve " + kurvengrund);
+                _uiSystem?.SetStatus(T("kurven.keineVorschau", ("grund", Kurvenmeldung(kurvengrund))));
+                return;
+            }
+
             var site = new float2[_points.Count];
             for (var i = 0; i < _points.Count; i++) site[i] = _points[i];
 
@@ -1134,7 +1188,21 @@ namespace ParkingLotTool.Tools
             _buildSettings = WithManualEntrances(_uiSystem != null
                 ? _uiSystem.CurrentSettings() : LayoutSettings.Cs2);
             _buildSettings.BusStops = _busStops.ToArray();
-            _buildSettings.Teilflaechenschnitte = _trennschnitte
+            // Randbuchten und Laternen laufen an einer Kurve als ein Bogen (Etappe 6).
+            var kurvenzettel = KurvenzettelFuerBau();
+            _buildSettings.Kurvenlaeufe = Kurvenzettel.Laeufe(site, kurvenzettel);
+            // Einmal je Aenderung: welche Kurven als Bogenreihe laufen. Eine versetzte
+            // oder gekuerzte Kurve passt nicht mehr zu ihrer Formel und bleibt aussen vor.
+            var laufzeile = $"PLT-Kurvenlaeufe: {_buildSettings.Kurvenlaeufe.Length} von {kurvenzettel?.Count ?? 0} Kurve(n) als Bogenreihe"
+                + string.Concat(_buildSettings.Kurvenlaeufe.Select(l => $"; ab Punkt {l.Von}, {l.Kanten} Kanten"));
+            if ((kurvenzettel?.Count ?? 0) > 0 && laufzeile != _kurvenlaufLog)
+            {
+                _kurvenlaufLog = laufzeile;
+                Mod.log.Info(laufzeile);
+            }
+            // Bei ausgeschaltetem Ausrichten baut der Parkplatz ohne Teilung
+            // und ohne Linie - gemerkt bleiben beide (SchalteAusrichtungAus).
+            _buildSettings.Teilflaechenschnitte = (TeilungWirkt ? _trennschnitte : new List<Teilflaechenschnitt>())
                 .Select(schnitt => new Teilflaechenschnitt
                 {
                     A = schnitt.A,
@@ -1145,17 +1213,20 @@ namespace ParkingLotTool.Tools
             _buildSettings.Zoningflaechen = _zoningflaechen
                 .Select(f =>
                 {
-                    var kopie = f.Clone();
+                    // Was gelb ist, haelt der Parkplatz nicht frei
+                    // (ParkingLotZoningBand.MitBandwirkung).
+                    var kopie = MitBandwirkung(f);
                     // Der Rand gilt fuer den ganzen Parkplatz und kann sich
                     // seit dem Setzen geaendert haben.
                     kopie.Rand = ZoningRand;
                     return kopie;
                 }).ToArray();
+            _bandwirkungImLauf = BandwirkungSchluessel(_buildSettings.Zoningflaechen);
             // Und die Randzoning-Linien auf demselben Weg - sie gehoeren
             // genauso zum Entwurf wie die Flaechen.
             _buildSettings.Randzoning = _randzoning
                 .Select(l => l.Clone()).ToArray();
-            _buildSettings.TeilflaechenAusrichtungen = _ausrichtungen
+            _buildSettings.TeilflaechenAusrichtungen = (_ausrichtungAn ? _ausrichtungen : new List<Ausrichtzuweisung>())
                 .Select(zuweisung => new TeilflaechenAusrichtung
                 {
                     Anker = zuweisung.Anker,
@@ -1180,8 +1251,14 @@ namespace ParkingLotTool.Tools
                     : "-")
                 + " | ausrichtungen "
                 + _buildSettings.TeilflaechenAusrichtungen.Length
+                + (_buildSettings.TeilflaechenAusrichtungen.Length > 0
+                    ? " (" + string.Join(", ", _buildSettings.TeilflaechenAusrichtungen
+                        .Select(z => ParkingLotLiveLog.Zahl(z.Winkel))) + ")"
+                    : "")
                 + " | schnitte " + _buildSettings.Teilflaechenschnitte.Length
                 + " | stand " + _buildRevision);
+            // Auf dem Spielfaden lesen, die Rechnung laeuft gleich im Hintergrund.
+            _buildSettings.Brueckengrundrisse = Brueckengrundrisse(site);
             var settings = _buildSettings;
             // Ohne diese Zeile schweigt das Log, solange gerechnet wird. Genau
             // das machte einen Vorfall unlesbar: der Nutzer meldete "nichts
@@ -1213,11 +1290,11 @@ namespace ParkingLotTool.Tools
                 _buildTask = Task.Run(() =>
                 {
                     var start = Stopwatch.GetTimestamp();
-                    try { return ParkingGeometry.Build(site, settings); }
+                    try { return ParkingGeometry.Build(site, settings, _vorschauVorbereitung); }
                     finally { rechenzeit[0] = Stopwatch.GetTimestamp() - start; }
                 });
             }
-            else _buildTask = Task.Run(() => ParkingGeometry.Build(site, settings));
+            else _buildTask = Task.Run(() => ParkingGeometry.Build(site, settings, _vorschauVorbereitung));
             // Der Nutzer konnte bis zum 2026-08-21 nicht unterscheiden, ob
             // gerechnet wird oder ob sich der Generator weigert - im Panel
             // stand in beiden Faellen noch das Ergebnis von vorher.
@@ -1400,6 +1477,7 @@ namespace ParkingLotTool.Tools
                  * Statusleiste. Sie bleiben im Bauzettel; nur die Anzeige
                  * filtert. Begruendung und Schwelle in `Hinweisfilter`.
                  */
+                SetzeVorschaufehler(string.Empty, "Vorschau gelungen");
                 _uiSystem?.SetHinweise(
                     MitGroessenwarnung(
                         ParkingLotTool.Geometry.Hinweisfilter.Sichtbare(
@@ -1425,6 +1503,7 @@ namespace ParkingLotTool.Tools
                 // Fuer die Statuszeile beim Ausrichten: dort wartet man
                 // darauf, und ohne Zahl sieht Warten wie Stillstand aus.
                 _letzteVorschaudauerMs = elapsedMilliseconds;
+                _editOeffnet = false;
                 Mod.log.Info($"PLT-Vorschau berechnet: {layout.Stalls} Buchten in "
                     + $"{elapsedMilliseconds:F0} ms. Ueberschneidungstests: "
                     + $"{rufe:N0}, davon {raus:N0} per Rechteckvergleich verworfen"
@@ -1473,13 +1552,46 @@ namespace ParkingLotTool.Tools
                 if (revision == _geometryRevision)
                 {
                     _layoutDirty = false;
+                    _editOeffnet = false;
+                    _gescheitertSettings = settings?.Clone();
+                    _gescheitertRevision = revision;
                     _overlay.ClearLayout();
                     ClearAreaPreviewLayout("layout build failed");
                 }
                 _uiSystem?.SetHinweise(null);
                 RecordPreviewDiagnostic("Error",
                     "PLT-Vorschau konnte nicht berechnet werden.", exception);
-                Mod.log.Error(exception, "PLT-Vorschau konnte nicht berechnet werden.");
+                /*
+                 * "ZU KLEIN" IST KEIN FEHLER (Forum mandaroke, 2026-11-02).
+                 *
+                 * Bis 1.1.2 ging jede gescheiterte Vorschau als ERROR mit Stack
+                 * ins Log, auch "No parking module fits inside the inner
+                 * contour" - der Normalfall, wenn die Form fuer Randabstand und
+                 * Randstrasse zu klein ist. Skyve listet so eine Zeile als
+                 * Exception, und ein Spieler hielt sie fuer die Ursache seines
+                 * Absturzes. Was der Spieler selbst beheben kann (zu klein,
+                 * Umriss ungueltig), steht jetzt als Info ohne Stack im Log,
+                 * und nur, wenn sich der Text aendert - beim Ziehen scheitert
+                 * jede Zwischenform gleich. Alles andere bleibt ERROR mit Stack.
+                 */
+                var erwartet = Vorschaufehler.Einordnen(exception);
+                if (erwartet == Vorschaufehler.Ursache.ZuKlein
+                    || erwartet == Vorschaufehler.Ursache.UmrissUngueltig)
+                {
+                    var innen = exception;
+                    while (innen.InnerException != null) innen = innen.InnerException;
+                    var zeile = $"PLT-Vorschau nicht berechenbar ({erwartet}): {innen.Message}";
+                    if (zeile != _letzteErwarteteVorschauzeile)
+                    {
+                        _letzteErwarteteVorschauzeile = zeile;
+                        Mod.log.Info(zeile);
+                    }
+                }
+                else
+                {
+                    _letzteErwarteteVorschauzeile = null;
+                    Mod.log.Error(exception, "PLT-Vorschau konnte nicht berechnet werden.");
+                }
                 // OHNE DIESE ZEILE SIEHT DER NUTZER NICHTS. Der Abbruch stand
                 // nur im Log; im Panel blieb die alte Meldung stehen, und die
                 // Vorschau verschwand kommentarlos.
@@ -1494,13 +1606,25 @@ namespace ParkingLotTool.Tools
                     // Kein roher Kerntext: `Vorschaufehler` ordnet die Ausnahme
                     // einer Ursache zu, die der Spieler selbst beheben kann.
                     // Der volle Text steht zwei Zeilen hoeher im Log.
-                    var meldung = Vorschaufehler.Text(
-                        Vorschaufehler.Einordnen(exception),
-                        settings?.Randstrassen ?? true);
+                    var ursache = Vorschaufehler.Einordnen(exception);
+                    var randstrassen = settings?.Randstrassen ?? true;
+                    var meldung = Vorschaufehler.Text(ursache, randstrassen);
                     _uiSystem?.SetStatus(T(meldung));
+                    /*
+                     * DIE STATUSZEILE LIEST NICHT JEDER (Nutzer 2026-10-13).
+                     * "Zu klein" kommt deshalb auch in den Bauknopf, und der
+                     * Randstrassen-Schalter blinkt, solange er an ist - genau
+                     * dort, wo der Spieler die Loesung anklickt.
+                     */
+                    SetzeVorschaufehler(ursache == Vorschaufehler.Ursache.ZuKlein
+                        ? (randstrassen ? "zuKleinRandstrassen" : "zuKlein") : string.Empty,
+                        "Vorschau gescheitert");
                 }
             }
         }
+
+        /** Letzte "zu klein"/"Umriss ungueltig"-Zeile im Log, gegen Wiederholung beim Ziehen. */
+        private string _letzteErwarteteVorschauzeile;
 
         private static string UebernahmeMs(long ticks)
             => ParkingLotLiveLog.Zahl(ticks * 1000d / Stopwatch.Frequency);
@@ -1569,6 +1693,7 @@ namespace ParkingLotTool.Tools
 
         private JobHandle RenderOverlayGemessen(JobHandle inputDeps)
         {
+            PflegeSurfacePreview();
             /*
              * DIE VERWALTUNG ZEIGT FERTIGE PARKPLAETZE, KEINEN ENTWURF.
              *
@@ -1656,9 +1781,15 @@ namespace ParkingLotTool.Tools
             var entwurfshilfen = Werkzeugzustand.ZeigtUmrisshilfe(_reiter, AktuellerModus);
 
             var uhrZeichnen = ParkingLotMessung.Start();
+            _overlay.OhneGriff = _kurvenZwischen;
+            _overlay.Zeigerkurve = Zeigerkurve();
+            _overlay.ZoningSperren = ZoningSperrquads();
             _overlay.Draw(buffer, _worldPoints, _closed, (entwurfshilfen || MarkerMode) && _hasHover,
                 _hoverPosition, CanCloseAtCursor(),
-                entwurfshilfen ? _hoverPoint : -1, entwurfshilfen ? _dragPoint : -1,
+                // Im Trennmodus ist der Punkt das Auswahlziel - wie die Kante
+                // beim Ausrichten. Gezogen wird er trotzdem nicht.
+                entwurfshilfen || TrennmodusAktiv ? _hoverPoint : -1,
+                entwurfshilfen ? _dragPoint : -1,
                 LastSnap, entwurfshilfen && HasSnapGuide, SnapGuide, _markers, MarkerMode,
                 _entranceOverlay,
                 // Die Kante wird auch beim Ausrichten gezeigt - dort ist sie
@@ -1696,7 +1827,8 @@ namespace ParkingLotTool.Tools
                         out var seiteLinks, out var seiteKacheln)
                     ? (seiteA, seiteB, seiteLinks, seiteKacheln)
                     : ((float2, float2, bool, int)?)null,
-                ZoningSeitenModus,
+                // Seitenmarken nur fuer "Zoning road sides", nicht fuer "Edge zoning".
+                ZoningSeitenModus && !ZoningNurRand,
                 _randzoning.Select(l => (l.A, l.B)).ToArray(),
                 RandzoningStrassenAchsen.Select(r => (r.A, r.B)).ToArray(),
                 RandzoningVorschau(out var randA, out var randB,
@@ -1704,6 +1836,10 @@ namespace ParkingLotTool.Tools
                     ? (randA, randB, randZustand)
                     : ((float2, float2, int)?)null);
             DrawBusStops(new ParkingLotPreviewBuffer(buffer));
+            ZeichneMustergriff(new ParkingLotPreviewBuffer(buffer));
+            ZeichneZoningGeist(new ParkingLotPreviewBuffer(buffer));
+            _uiSystem?.SetZoningVerloren(_overlay.ZoningVerloren);
+            ZeichneKurvendiagnose(new ParkingLotPreviewBuffer(buffer));
             ParkingLotMessung.Ende(
                 ParkingLotMessung.Punkt.Zeichnen, uhrZeichnen);
             return deps;
@@ -1789,6 +1925,22 @@ namespace ParkingLotTool.Tools
                         "editAbbruch.rebuildFailedTheOldParkingLot");
                 return false;
             }
+            /*
+             * EIN NEUBAU IST AUF DEM NEUESTEN STAND (Nutzer 2026-10-11).
+             *
+             * Bis hier bekam ein frisch gebauter Parkplatz KEINEN Datenstand.
+             * Die Sync-Aufnahme 86 ms nach dem Bau sah Stand 0 und fragte alle
+             * Schritte ab - und Schritt 14 meldete "Begleiter ohne Strasse",
+             * weil CS2 den Mitarbeiterbau so frueh noch nicht angeschlossen
+             * hatte. Ergebnis: "Synchronisieren" direkt nach dem Bauen.
+             * Die Schritte sind fuer ALTE Parkplaetze; was diese Version baut,
+             * braucht keinen. Gilt fuer Neubau und Edit; der Hintergrund-Neubau
+             * laeuft ueber ParkingLotBauarbeiter und setzt seinen Stand selbst.
+             */
+            var neuesterStand = new ParkingLotDatenstand { Stand = Migrationskatalog.Aktuell };
+            if (EntityManager.HasComponent<ParkingLotDatenstand>(_lotOwner))
+                EntityManager.SetComponentData(_lotOwner, neuesterStand);
+            else EntityManager.AddComponentData(_lotOwner, neuesterStand);
             ProtokolliereBauschritt("CreateLotCarrier");
             if (!CreateLotCarrier())
             {
@@ -1820,6 +1972,9 @@ namespace ParkingLotTool.Tools
             RecordPreviewDiagnostic("Info", "Vegetation: " + (_vegetationReceipt?.Options ?? "aus") + "; neu=" + _vegetationCount + "; uebernehmen=" + _vegetationPreserve);
             WriteVorbauDump();
             ProtokolliereBauschritt("ApplyMode.Apply — Übergabe an CS2");
+            _nebenarbeitLot = _lotOwner;
+            _nebenarbeitGeneration = World.GetOrCreateSystemManaged<ParkingLotAuftragsSystem>().Register.Generation;
+            ParkingLotNebenarbeitDaten.Merke(EntityManager, _lotOwner, Mod.Optionen == null || Mod.Optionen.AutomatischVersorgung);
             applyMode = ApplyMode.Apply;
             /*
              * HIER, WEIL HIER JEDER BAU VORBEIKOMMT.
@@ -1960,7 +2115,9 @@ namespace ParkingLotTool.Tools
 
             // Zuruecksetzen OHNE ClearAreaPreviewLayout - dessen
             // ApplyMode.Clear wuerde das eben Gebaute verwerfen.
+            VergissMustergriff();
             _points.Clear();
+            VergissKurvendiagnose();
             _worldPoints.Clear();
             _pointAxes.Clear();
             ClearSnapFeedback();
@@ -2011,11 +2168,25 @@ namespace ParkingLotTool.Tools
 
         private void ResetSelection()
         {
+            VergissMustergriff();
             // Ein halb fertiger Bauvorgang darf nicht ueber das Zuruecksetzen
             // hinweg weiterlaufen - sonst wendet er im naechsten Frame ein
             // Layout an, das es nicht mehr gibt.
             CancelBuildStage();
+            /*
+             * DIE LAUFENDE VORSCHAU-RECHNUNG GEHOERT ZUR VERWORFENEN AUSWAHL
+             * (Sync-Haenger, 2026-10-12). Abgeholt wird sie nur bei offenem
+             * Werkzeug (PollCompletedBuild). Blieb sie hier stehen, war
+             * `ArbeitetGerade` nach dem Schliessen fuer immer wahr - der
+             * Flaechensync wartete darauf, und der wartende Sync sperrte das
+             * Oeffnen des Panels, das sie haette abholen koennen. Ausloeser:
+             * "Synchronize all" in der Liste, waehrend eine Vorschau rechnete.
+             * Die Rechnung laeuft im Hintergrund zu Ende; ihr Ergebnis gilt
+             * ohnehin nicht mehr (_geometryRevision steigt unten).
+             */
+            _buildTask = null;
             _points.Clear();
+            VergissKurvendiagnose();
             _worldPoints.Clear();
             _pointAxes.Clear();
             ClearSnapFeedback();
@@ -2029,6 +2200,7 @@ namespace ParkingLotTool.Tools
             _geometryRevision++;
             _overlay?.ClearLayout();
             ClearAreaPreviewLayout("selection reset");
+            SetzeVorschaufehler(string.Empty, "Auswahl verworfen");
             VergissAusrichtung();
             ClearUndoHistory();
         }
